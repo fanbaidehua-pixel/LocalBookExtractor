@@ -1,0 +1,5 @@
+# Optional external MinerU CLI, standard tier. Install in its own environment.
+mineru==4.0.10
+mineru-llama-cpp==0.1.2
+mineru-vl-utils==2.0.5
+onnxruntime==1.30.0

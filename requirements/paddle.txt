@@ -1,0 +1,8 @@
+# Optional PP-StructureV3 backend, CPU. Install in its own environment.
+paddleocr[doc-parser]==3.7.0
+paddlex==3.7.2
+paddlepaddle==3.3.1
+numpy==2.3.5
+# PP-FormulaNet uses Tokenizer.from_buffer, removed in tokenizers 1.x.
+tokenizers==0.23.2
+huggingface-hub==1.33.0

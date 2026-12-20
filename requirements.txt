@@ -1,0 +1,6 @@
+# Application environment · CPython 3.12 x64 on Windows
+PyMuPDF==1.28.2
+Pillow==12.3.0
+olefile==0.47
+oletools==0.60.2
+pywin32==312
