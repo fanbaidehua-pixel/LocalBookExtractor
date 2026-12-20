@@ -21,6 +21,14 @@ Run `.\Start.cmd --demo` in the project folder. Reopen the app or click **刷新
 
 **Presentations.** Close existing slide decks and PowerPoint first. The app opens an archived copy as read-only through Windows COM, exports static previews and reads OOXML elements. Encrypted files, macros or external media links can block conversion. Use a trusted macro-free copy or export to PDF locally. A PDF export loses native notes, media and animations. Do not open untrusted attachments with this tool.
 
+## Recovery and corrections
+
+Resume from the original job directory. The app checks the archived PDF and page images, writes per-page records to `quality/checkpoints/` and merges them into `manifest.json` at stage boundaries and orderly cancellation. Keep the folders together. A page with no elements can be viewed without retaining a previous edit target.
+
+If a save is interrupted, keep `.review-pending` and the matching staging directory. Close applications holding the files and reopen review to attempt recovery. Back up `review/overrides.json` and the original job. Reload stale windows before applying corrections. A new collection snapshot becomes current only after validation. Resuming an existing queue retains recorded extraction options and honors the current network choice.
+
+Previously exported HTML, annotation files, CSVs and collection snapshots are unchanged. To regenerate them, keep a backup and use a separate output folder. Corrections belong to their original job and do not automatically transfer to a fresh extraction.
+
 ## Network and privacy
 
 | Operation | Behavior |

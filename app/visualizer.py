@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import ttk
 from tkinter import font as tkfont
 from typing import Iterable
+from record_io import checked_view, json_rows
 
 
 TYPE_META = {
@@ -65,9 +66,12 @@ def load_book_map(manifest_path: Path) -> tuple[str, list[MapElement]]:
     elements_path = job_dir / "ai_package" / "elements.jsonl"
     records: list[dict] = []
     if elements_path.is_file():
-        for line in elements_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                records.append(json.loads(line))
+        index_path = elements_path.parent / "index.json"
+        if index_path.is_file():
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+            records = list(checked_view(elements_path.parent, index))
+        else:
+            records = list(json_rows(elements_path))
     else:
         for page in manifest.get("pages", []):
             page_no = int(page.get("page", 0))

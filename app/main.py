@@ -516,6 +516,7 @@ class BookExtractorApp(tk.Tk):
         status = manifest.get("status", "unknown")
         names = {"completed": "已完成", "completed_with_warnings": "完成 / 有警告",
                  "cancelled": "已中断", "failed": "失败 / 可续跑", "running": "处理中",
+                 "processing": "处理中 / 可检查续跑",
                  "pending": "待处理", "unknown": "状态未知"}
         # 失败/中断比复核警告更重要，避免把未完成任务显示为仅待复核。
         if manifest.get("review_required") and status in {"completed", "completed_with_warnings"}:

@@ -1,8 +1,10 @@
 # 如何接手维护 · Maintaining a fork
 
-v0.17.0 是原作者计划发布的最后一版。请直接 Fork，保留许可和署名，说明你的改动与日期，自行发布修复或译本。不需要等待原仓库审核。请在分支首页标明维护人和反馈渠道，不要暗示原作者为分支提供支持。
+v0.17.1 是最终修复版，原作者已停止维护。请直接 Fork，保留许可和署名，说明你的改动与日期，自行发布修复或译本。不需要等待原仓库审核。请在分支首页标明维护人和反馈渠道，不要暗示原作者为分支提供支持。
 
-v0.17.0 is the original author's final planned version. Fork it, keep attribution and license notices, mark changes and dates, and maintain your own releases. No upstream review is expected. State who maintains your fork and where users can get support.
+v0.17.1 is the final patch. The original author has ended maintenance. Fork it, keep attribution and license notices, mark changes and dates, and maintain your own releases. No upstream review is expected. State who maintains your fork and where users can get support.
+
+[22 项修复与验证记录 · Final regression results](docs/verification.md)
 
 ## 从哪里读代码 · Code map
 
@@ -11,6 +13,7 @@ v0.17.0 is the original author's final planned version. Fork it, keep attributio
 | 轻量阅读与分享 / Standalone reading and selection | [read.py](read.py), [Reader.html](Reader.html) |
 | 安装和隔离 / Installer and environments | [install.py](install.py), [app/portable_runtime.py](app/portable_runtime.py) |
 | 窗口与处理流程 / UI and jobs | [app/main.py](app/main.py), [app/pipeline.py](app/pipeline.py) |
+| 记录、校正与回滚 / Records and recovery | [app/record_io.py](app/record_io.py), [app/review_commit.py](app/review_commit.py) |
 | PDF 与课件 / Extraction | [app/native_package.py](app/native_package.py), [app/ai_package.py](app/ai_package.py), [app/presentation_package.py](app/presentation_package.py) |
 | 搜索、校对和合并 / Search, corrections, collections | [app/material_search.py](app/material_search.py), [app/book_review.py](app/book_review.py), [app/material_collection.py](app/material_collection.py) |
 

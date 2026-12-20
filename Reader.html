@@ -78,7 +78,7 @@ footer{border-top:1px solid var(--line);padding-top:15px;padding-bottom:22px;fon
  <section id="rows"></section>
  <nav><button id="prev"></button><span id="position"></span><button id="next"></button></nav>
 </main>
-<footer><span id="privacy"></span><span>LocalBookExtractor 0.17.0 · AGPL-3.0-only</span></footer>
+<footer><span id="privacy"></span><span>LocalBookExtractor 0.17.1 · AGPL-3.0-only</span></footer>
 <details><summary>许可与源码 · License &amp; source</summary>
 <p>阅读器程序采用 AGPL-3.0-only。原文、个人笔记和摘录的权利由各自权利人保留。分享文件前请确认内容可公开。</p>
 <p>The reader is available under AGPL-3.0-only. The original material and excerpts retain their own terms. This file contains the reader's HTML, CSS and JavaScript source. No warranty is provided.</p>
@@ -396,16 +396,34 @@ function render(){
   el("next").disabled=page+1>=pages; el("prev").disabled=!page;
   stats();
 }
+function hiddenShape(record) {
+  if(record.hidden || record.slide_hidden || record.type==="speaker_note") return true;
+  // v0.17.0 retained native shape XML but did not label hidden shapes.
+  const xml=record.source_block?.ooxml;
+  if(typeof xml!=="string" || !xml.includes("hidden")) return false;
+  if(/<!\s*(?:ENTITY|DOCTYPE)/i.test(xml)) throw new Error();
+  const root=new DOMParser().parseFromString(xml,"application/xml").documentElement;
+  if(root.localName==="parsererror") throw new Error();
+  for(const props of root.children) {
+    for(const field of props.children) {
+      if(field.localName==="cNvPr" && /^(?:true|1|on)$/i.test((field.getAttribute("hidden")||"").trim())) return true;
+    }
+  }
+  return false;
+}
 function readLocal(raw, isText) {
-  const next = [], sources = new Map();
+  const next = [], sources = new Map(), hiddenGroups = new Set();
   for (const [n,line] of raw.split(/\r?\n/).entries()) {
     if(!line.trim()) continue;
     if(isText) next.push([1, n + 1, line.trim(),"line"]);
     else {
       const record = JSON.parse(line);
       if(!record || typeof record !== "object" || !Number.isSafeInteger(record.page) || record.page<1) throw new Error();
-      if(record.type==="speaker_note" || record.slide_hidden || record.hidden) continue;
       const key = String(record.source_id || "single");
+      if(hiddenShape(record) || (record.parent_id && hiddenGroups.has(JSON.stringify([key,record.parent_id])))) {
+        if(record.id) hiddenGroups.add(JSON.stringify([key,record.id]));
+        continue;
+      }
       if(!sources.has(key)) sources.set(key,sources.size+1);
       const body=[record.text,record.caption].filter(x=>typeof x==="string").join("\n").trim();
       if(body) next.push([sources.get(key),record.page,body]);

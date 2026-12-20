@@ -12,7 +12,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from ai_package import _commit_output, validate_package
+from ai_package import validate_package
+from record_io import json_rows
+from review_commit import staged_review
 from book_structure import write_navigation, apply_overrides, element_fingerprint
 from config import MODEL_ROOT, PROJECT_ROOT
 from portable_runtime import runtime_command, recognition_environment
@@ -20,7 +22,7 @@ from pipeline import CancelledError, _atomic_json, _locked_job, _sha256, _stop_p
 
 
 def read_records(package: Path):
-    return [json.loads(line) for line in (package / "elements.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    return list(json_rows(package / "elements.jsonl"))
 
 
 def read_state(job: Path):
@@ -37,49 +39,42 @@ def effective_records(records, state):
     return apply_overrides(records, state)
 
 
-def _refresh(job: Path):
+def _refresh(job: Path, state=None):
     package = job / "ai_package"
     records = read_records(package)
     index = json.loads((package / "index.json").read_text(encoding="utf-8"))
-    state = read_state(job)
+    if state is None:
+        state = read_state(job)
+    if index["source_sha256"] != state["source_sha256"]:
+        raise ValueError("资料包与复核记录来源不符，已停止。")
     effective = effective_records(records, state)
-    staging = job / "review" / ("navigation_build_" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-    staging.mkdir(parents=True)
-    navigation = write_navigation(staging, effective, index["page_count"], state)
-    for row in navigation["page_map"]:
-        label = state.get("printed_pages", {}).get(str(row["pdf_page"]))
-        if label is not None:
-            row.update(printed_label=label, status="user_entered")
-    labels = {row["pdf_page"]: row["printed_label"] for row in navigation["page_map"]}
-    for node in navigation["chapters"]["nodes"]:
-        node["printed_label"] = labels[node["pdf_page_start"]]
-    _atomic_json(staging / "navigation" / "chapters.json", navigation["chapters"])
-    _atomic_json(staging / "navigation" / "page_map.json", navigation["page_map"])
-    _commit_output(staging / "navigation", package / "navigation")
-    staging.rmdir()
-    review_dir = package / "review"
-    review_dir.mkdir(exist_ok=True)
-    _atomic_json(review_dir / "overrides.json", state)
-    (review_dir / "README.md").write_text(
-        "# 复核层使用说明\n\n原始 elements.jsonl 始终保留。elements_effective.jsonl 是结合人工修正的视图，original_values保留被修正字段。\n"
-        "overrides.json记录修正、撤销历史和元素指纹。原元素发生变化时旧修正保留但不自动应用。\n"
-        "navigation/chapters.json、page_map.json、relations.json为章节/页码/关联候选，不是教材内容理解或知识点总结。\n"
-        "印刷页码只观察或人工填写，不自动按固定偏移推断。局部重识别记录存于原任务review/reruns，未自动替换主元素。\n",
-        encoding="utf-8")
-    temp = review_dir / ".elements_effective.building"
-    with temp.open("w", encoding="utf-8") as stream:
-        for record in effective:
-            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-    os.replace(temp, review_dir / "elements_effective.jsonl")
-    index["files"].update(navigation="navigation/", review_overrides="review/overrides.json", effective_elements="review/elements_effective.jsonl")
-    index["files"]["review_guide"] = "review/README.md"
-    index["navigation_status"] = "candidate_outline"
-    index["navigation_version"] = "0.6.0"
-    _atomic_json(package / "index.json", index)
-    integrity = validate_package(package)
-    if not integrity["passed"]:
-        raise ValueError("导航更新验收失败：" + ";".join(integrity["errors"][:3]))
-    _atomic_json(package / "integrity_report.json", integrity)
+    with staged_review(job) as stage:
+        changed = stage / "ai_package"
+        navigation = write_navigation(changed, effective, index["page_count"], state)
+        review_dir = changed / "review"
+        review_dir.mkdir()
+        (stage / "review").mkdir()
+        _atomic_json(stage / "review" / "overrides.json", state)
+        _atomic_json(review_dir / "overrides.json", state)
+        (review_dir / "README.md").write_text(
+            "# 复核层使用说明\n\n原始 elements.jsonl 始终保留。elements_effective.jsonl 是结合人工修正的视图，original_values保留被修正字段。\n"
+            "overrides.json记录修正、撤销历史和元素指纹。原元素发生变化时旧修正保留但不自动应用。\n"
+            "navigation/chapters.json、page_map.json、relations.json为章节/页码/关联候选，不是教材内容理解或知识点总结。\n"
+            "印刷页码只观察或人工填写，不自动按固定偏移推断。局部重识别记录存于原任务review/reruns，未自动替换主元素。\n",
+            encoding="utf-8")
+        with (review_dir / "elements_effective.jsonl").open("w", encoding="utf-8") as stream:
+            for record in effective:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+        index["files"].update(navigation="navigation/", review_overrides="review/overrides.json",
+                              effective_elements="review/elements_effective.jsonl",
+                              review_guide="review/README.md")
+        index["navigation_status"] = "candidate_outline"
+        index["navigation_version"] = "0.6.0"
+        _atomic_json(changed / "index.json", index)
+        integrity = validate_package(package, changes=changed)
+        if not integrity["passed"]:
+            raise ValueError("导航更新验收失败：" + "；".join(integrity["errors"][:3]))
+        _atomic_json(changed / "integrity_report.json", integrity)
     return navigation
 
 
@@ -89,7 +84,8 @@ class ReviewService:
         return _refresh(manifest_path.parent)
 
     @_locked_job
-    def save(self, manifest_path: Path, element_id: str | None, patch: dict, printed_page: int | None = None):
+    def save(self, manifest_path: Path, element_id: str | None, patch: dict, printed_page: int | None = None,
+             *, expected_fingerprint=None, expected_view=None):
         job = manifest_path.parent
         records = {r["id"]: r for r in read_records(job / "ai_package")}
         state = read_state(job)
@@ -104,16 +100,22 @@ class ReviewService:
             if any(not isinstance(v, str) for v in patch.values()) or not patch.get("type", "text").strip():
                 raise ValueError("修正应为文本，类型不能为空")
             bucket, key = "elements", element_id
-            value = {**state[bucket].get(key, {}), **patch}
+            original = records[key]
+            fingerprint = element_fingerprint(original)
+            if ((expected_fingerprint is not None and expected_fingerprint != fingerprint)
+                    or (expected_view is not None and
+                        expected_view != element_fingerprint(effective_records([original], state)[0]))):
+                raise ValueError("元素内容、位置或校正记录已变化，请重新载入并核对后再保存。")
+            old_fingerprint = state.get("element_fingerprints", {}).get(key)
+            prior = state[bucket].get(key, {}) if old_fingerprint in (None, fingerprint) else {}
+            value = {**prior, **patch}
         state["history"].append({"at": datetime.now().astimezone().isoformat(), "action": "set", "bucket": bucket,
                                  "key": key, "previous": copy.deepcopy(state[bucket].get(key)), "value": value,
                                  "previous_fingerprint": state.get("element_fingerprints", {}).get(key) if bucket == "elements" else None})
         state[bucket][key] = value
         if bucket == "elements":
             state.setdefault("element_fingerprints", {})[key] = element_fingerprint(records[key])
-        (job / "review").mkdir(exist_ok=True)
-        _atomic_json(job / "review" / "overrides.json", state)
-        return _refresh(job)
+        return _refresh(job, state)
 
     @_locked_job
     def undo(self, manifest_path: Path):
@@ -134,8 +136,7 @@ class ReviewService:
                 state.setdefault("element_fingerprints", {}).pop(event["key"], None)
         event["undone"] = True
         state["history"].append({"at": datetime.now().astimezone().isoformat(), "action": "undo", "event_index": pending[-1]})
-        _atomic_json(job / "review" / "overrides.json", state)
-        return _refresh(job)
+        return _refresh(job, state)
 
 
 def parse_selected_pages(text: str, page_count: int) -> list[int]:

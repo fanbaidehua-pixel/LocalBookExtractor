@@ -12,7 +12,7 @@ def preferred_task(paths):
     for path in paths:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("status") in {"cancelled", "failed", "running", "pending"}:
+            if data.get("status") in {"cancelled", "failed", "running", "processing", "pending"}:
                 candidates.append(path)
         except (OSError, ValueError, TypeError, AttributeError):
             continue

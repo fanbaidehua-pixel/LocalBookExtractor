@@ -8,12 +8,14 @@ import shutil
 import hashlib
 import math
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 import pymupdf as fitz
 from book_structure import write_navigation, apply_overrides
+from record_io import checked_view, json_rows
 
 
 VISUAL_TYPES = {"image", "table", "chart", "equation", "code"}
@@ -117,10 +119,10 @@ def _commit_output(staging: Path, output_dir: Path) -> None:
         raise
 
 
-def validate_package(root: Path) -> dict:
+def validate_package(root: Path, *, changes: Path | None = None) -> dict:
     """Check portable evidence references before committing any package."""
     root = root.resolve()
-    index = json.loads((root / "index.json").read_text(encoding="utf-8"))
+    index = json.loads(((changes or root) / "index.json").read_text(encoding="utf-8"))
     errors = []
     checked = 0
     def check(relative):
@@ -128,13 +130,22 @@ def validate_package(root: Path) -> dict:
         if not relative:
             return
         checked += 1
-        target = (root / relative).resolve()
-        if not target.is_relative_to(root) or not target.exists():
+        base = changes if changes and relative.startswith(("navigation/", "review/")) else root
+        target = (base / relative).resolve()
+        if not target.is_relative_to(base) or not target.exists():
             errors.append(f"缺失或越界引用：{relative}")
     for path in index["files"].values():
         check(path)
-    records = [json.loads(line) for line in (root / "elements.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    records = list(json_rows(root / "elements.jsonl"))
+    if index["files"].get("effective_elements") or index["files"].get("review_overrides"):
+        try:
+            for _ in checked_view(root, index, changes=changes):
+                pass
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+            errors.append(f"校正视图未通过校验：{exc}")
     for record in records:
+        if type(record.get("page")) is not int or not 1 <= record["page"] <= index["page_count"]:
+            errors.append("元素页码超出范围")
         check(record.get("crop_path"))
         check(record.get("mineru_asset_path"))
     def check_nested_assets(value):
@@ -155,7 +166,7 @@ def validate_package(root: Path) -> dict:
                 check(os.path.relpath(note.parent / link, root))
     if len(records) != index["element_count"] or len({r["id"] for r in records}) != len(records):
         errors.append("元素计数或编号唯一性不正确")
-    navigation = root / "navigation"
+    navigation = (changes or root) / "navigation"
     if navigation.exists():
         ids = {r["id"] for r in records}
         chapters = json.loads((navigation / "chapters.json").read_text(encoding="utf-8"))
@@ -191,6 +202,18 @@ def build_ai_package(
     middle = json.loads(middle_json_path.read_text(encoding="utf-8"))
     if middle.get("schema") != "docvortex.middle" or not isinstance(middle.get("pages"), list):
         raise ValueError("MinerU middle_json 格式不受支持")
+    with fitz.open(source_pdf) as source:
+        expected_pages = source.page_count
+    page_ids = set()
+    for item in middle["pages"]:
+        number = item.get("page_idx") if isinstance(item, dict) else None
+        if type(number) is not int or not 0 <= number < expected_pages or number in page_ids:
+            raise ValueError("识别结果页码缺失、重复或越界，保留原输出供复核。")
+        if not isinstance(item.get("blocks"), list) or any(not isinstance(b, dict) for b in item["blocks"]):
+            raise ValueError(f"第 {number + 1} 页元素结构无效")
+        page_ids.add(number)
+    if not expected_pages or len(page_ids) != expected_pages:
+        raise ValueError("识别结果缺页，无法建立可靠的 PDF 页码映射。")
 
     fingerprint = hashlib.sha256(middle_json_path.read_bytes()).hexdigest() + f":{source_sha256}:{crop_dpi}:{crop_text_blocks}:{create_annotated_pdf}"
     staging = _prepare_output(output_dir)
@@ -227,7 +250,7 @@ def build_ai_package(
                 copy_assets(child)
     copy_assets(portable_middle)
     (staging / "metadata" / "middle_json.json").write_text(json.dumps(portable_middle, ensure_ascii=False), encoding="utf-8")
-    portable_pages = {int(page.get("page_idx", i)): page for i, page in enumerate(portable_middle["pages"])}
+    portable_pages = {page["page_idx"]: page for page in portable_middle["pages"]}
     old_index_path = output_dir / "index.json"
     reuse_crops = False
     old_records = {}
@@ -235,19 +258,19 @@ def build_ai_package(
         old_index = json.loads(old_index_path.read_text(encoding="utf-8"))
         reuse_crops = old_index.get("source_sha256") == source_sha256 and old_index.get("storage_policy", {}).get("crop_dpi", 200) == crop_dpi
         if (output_dir / "elements.jsonl").is_file():
-            old_records = {r["id"]: r for r in map(json.loads, (output_dir / "elements.jsonl").read_text(encoding="utf-8").splitlines())}
+            old_records = {r["id"]: r for r in json_rows(output_dir / "elements.jsonl")}
     records: list[dict] = []
     type_counts: dict[str, int] = {}
 
-    annotated = fitz.open() if create_annotated_pdf else None
-    with fitz.open(source_pdf) as document:
-        pages_by_index = {int(page.get("page_idx", position)): page for position, page in enumerate(middle["pages"])}
+    if middle.get("producer", "mineru") != "pymupdf" and not any(p["blocks"] for p in portable_pages.values()):
+        raise ValueError("识别结果中没有可用元素，已停止提交。")
+    # Release both handles on cancellation, failed rendering and normal exit.
+    with fitz.open(source_pdf) as document, (fitz.open() if create_annotated_pdf else nullcontext()) as annotated:
         for page_idx in range(document.page_count):
             if cancel_check:
                 cancel_check()
             source_page = document[page_idx]
-            middle_page = pages_by_index.get(page_idx, {"blocks": []})
-            blocks = portable_pages.get(page_idx, {}).get("blocks", [])
+            blocks = portable_pages[page_idx]["blocks"]
             page_image = staging / "source" / "pages" / f"page_{page_idx + 1:04d}.png"
             existing_page = output_dir.parent / "pages" / page_image.name
             if existing_page.is_file():
@@ -262,9 +285,14 @@ def build_ai_package(
 
             overlay_page = None
             if annotated is not None:
-                overlay_page = annotated.new_page(width=source_page.rect.width, height=source_page.rect.height)
-                if source_page.get_contents():
-                    overlay_page.show_pdf_page(overlay_page.rect, document, page_idx)
+                # Normalize a copy only. Both text and annotations then live
+                # in the same displayed coordinate system as the preview.
+                annotated.insert_pdf(document, from_page=page_idx, to_page=page_idx,
+                                     links=False, annots=False, widgets=False,
+                                     final=int(page_idx == document.page_count - 1))
+                overlay_page = annotated[-1]
+                if overlay_page.rotation:
+                    overlay_page.remove_rotation()
             for order, block in enumerate(blocks, start=1):
                 if not isinstance(block, dict):
                     continue
@@ -356,13 +384,12 @@ def build_ai_package(
                     0.95 + 0.04 * (page_idx + 1) / document.page_count,
                 )
 
-    if annotated is not None:
-        if progress_callback:
-            progress_callback("AI资料包｜正在写入整书标注 PDF……", 0.992)
-        temporary_annotation = staging / "annotated_layout.building.pdf"
-        annotated.save(temporary_annotation, garbage=3, deflate=True)
-        annotated.close()
-        os.replace(temporary_annotation, staging / "annotated_layout.pdf")
+        if annotated is not None:
+            if progress_callback:
+                progress_callback("AI资料包｜正在写入整书标注 PDF……", 0.992)
+            temporary_annotation = staging / "annotated_layout.building.pdf"
+            annotated.save(temporary_annotation, garbage=3, deflate=True)
+            os.replace(temporary_annotation, staging / "annotated_layout.pdf")
     with (staging / "elements.jsonl").open("w", encoding="utf-8") as stream:
         for record in records:
             stream.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -412,9 +439,6 @@ def build_ai_package(
             if page_number not in text_pages:
                 issues.append({"kind": "no_native_text", "page": page_number,
                                "note": "本页未提取到 PDF 文字，未执行 OCR。"})
-    missing_pages = sorted(set(range(page_idx + 1)) - set(pages_by_index))
-    for missing in missing_pages:
-        issues.append({"kind": "missing_model_page", "page": missing + 1})
     index["review"] = {"required": bool(issues), "issues": issues, "ocr_accuracy_verified": False}
     if middle.get('producer') == 'paddleocr':
         raw_root = middle_json_path.parent.parent

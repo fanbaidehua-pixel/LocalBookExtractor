@@ -1,24 +1,28 @@
 # LocalBookExtractor
 
-[简体中文](README.md) · **English** · [User guide](docs/guide.en.md) · [Offline setup](docs/offline.md#english) · [Release and checksums](https://github.com/fanbaidehua-pixel/LocalBookExtractor/releases/tag/v0.17.0)
+[简体中文](README.md) · **English** · [User guide](docs/guide.en.md) · [Offline setup](docs/offline.md#english) · [Release and checksums](https://github.com/fanbaidehua-pixel/LocalBookExtractor/releases/tag/v0.17.1)
 
 Search PDF textbooks and PowerPoint slides on your own computer, then open the original page to check a match. To share a few passages with a classmate, save your selection as a single web page they can read offline.
 
 The software is free. No account or paid API is required. The Windows app is in Simplified Chinese. The browser reader supports English and Chinese.
 
+> **v0.17.1 · Final patch** — 22 fixes covering review saves, collection updates, rotated PDF annotations, search and offline sharing. The original author has ended maintenance. [Forks are welcome](CONTRIBUTING.md). [Changes and verification](docs/verification.md).
+
 ## Choose a download
 
 | What you want to do | Download | Getting started |
 | --- | --- | --- |
-| Try the sample or select passages from TXT and JSONL files | [Offline reader · HTML](https://github.com/fanbaidehua-pixel/LocalBookExtractor/releases/download/v0.17.0/Reader.html) | Open the downloaded file in a modern browser. No installation needed |
-| Extract text and table cells from PPTX slides | [Lightweight reader · ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/releases/download/v0.17.0/LocalBookExtractor-Reader-0.17.0.zip) | Extract the ZIP on Windows and run `Read.cmd`. Requires Python 3.10+ and works without Office |
-| Search across books, check pages, correct records or process scans | [Windows desktop source · ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/tags/v0.17.0.zip) | Extract the ZIP, run `Install.cmd`, then `Start.cmd`. Requires Python 3.12 x64. OCR is optional |
+| Try the sample or select passages from TXT and JSONL files | [Offline reader · HTML](https://github.com/fanbaidehua-pixel/LocalBookExtractor/releases/download/v0.17.1/Reader.html) | Open the downloaded file in a modern browser. No installation needed |
+| Extract text and table cells from PPTX slides | [Lightweight reader · ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/releases/download/v0.17.1/LocalBookExtractor-Reader-0.17.1.zip) | Extract the ZIP on Windows and run `Read.cmd`. Requires Python 3.10+ and works without Office |
+| Search across books, check pages, correct records or process scans | [Windows desktop source · ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/tags/v0.17.1.zip) | Extract the ZIP, run `Install.cmd`, then `Start.cmd`. Requires Python 3.12 x64. OCR is optional |
 
 **Try the reader first.** Open the built-in example about water droplets on a window. Search for “dew point” and select the sentence that explains how droplets form. Click **Selected only**, review the passage, then click **Save reading page**. Open the downloaded `selected.reading.html` to see what your reader will receive.
 
 ![Searching for dew point in the offline reader, with one of two matches selected](docs/reader-en.png)
 
 **Check the filename before sharing.** The files that `Read.cmd` creates under `reading/` contain all the extracted text. The reader exports `selected.reading.html` and `selected.reading.txt` with only the selected passages, source numbers and page or line numbers. Review the text for private information and make sure you have permission to share it.
+
+**Upgrading from v0.17.0?** Stop the old app and install this release in a fresh directory. Back up important jobs with their review records. Use the task picker to open an existing folder, or point the output directory at its parent. Leave the old Python environment in place. Previously exported standalone HTML pages keep their old code. Open the original JSONL in the new reader to create fresh excerpts.
 
 ## Trace a result to the original page
 
@@ -27,7 +31,7 @@ Suppose you search several textbooks for “evaporation”. A paragraph or capti
 ### Install and run the desktop app
 
 1. On Windows 10 or 11 x64, install [CPython 3.12 x64](https://www.python.org/downloads/windows/) with Tcl/Tk, pip and the Python Launcher. The core workflow runs on a CPU.
-2. Extract the [desktop source ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/tags/v0.17.0.zip) to a short, writable ASCII path such as `D:\LBE`. Run **Install.cmd**. It installs dependencies under `runtime/appenv` inside the project. You can also [prepare an offline installation](docs/offline.md#english).
+2. Extract the [desktop source ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/tags/v0.17.1.zip) to a short, writable ASCII path such as `D:\LBE`. Run **Install.cmd**. It installs dependencies under `runtime/appenv` inside the project. You can also [prepare an offline installation](docs/offline.md#english).
 3. Run **Start.cmd**. Click **进入软件** (Open app) after the core check passes. Click **选择 PDF / PPT** (Choose file), then **开始解析资料** (Start).
 4. When the job finishes, open **查看与检索 → 全文与高级搜索** (Browse → Search). Combine keywords and phrases, or filter by source, page range and element type.
 
@@ -95,6 +99,8 @@ When citing multiple books, include the source and page number alongside each el
 
 > **Keep the full package private.** It contains a copy of the original. Slides may include hidden pages, speaker notes and embedded files. Logs and manifests may reveal filenames, local paths or excerpts. Process only trusted files you have permission to use. See the [privacy and troubleshooting guide](docs/guide.en.md).
 
+**Tables.** CSV output quotes fields and adds a text prefix to cells that may be treated as formulas. The original extracted values are in `tables/*.cells.json` for PDFs and in the `table_rows` field of `elements.jsonl` for slides. Import unfamiliar CSVs as text and compare them with the original.
+
 ## Verification, licensing and maintenance
 
 [Verification notes](docs/verification.md) · [Code map and fork guide](CONTRIBUTING.md) · [Third-party terms](THIRD_PARTY.md)
@@ -106,6 +112,6 @@ Run the checks below in an interactive Windows desktop session after installing 
 .\runtime\appenv\Scripts\python.exe -I -X utf8 app\portable_runtime.py appenv --tests discover -s tests -v
 ```
 
-**v0.17.0 is the original author's final planned release.** You're welcome to share the software, adapt it or maintain a fork under [AGPL-3.0-only](LICENSE). This repository excludes third-party runtimes, model weights and personal documents. PyMuPDF, MinerU, PaddleOCR and models have their own terms.
+You're welcome to share the software, adapt it or maintain a fork under [AGPL-3.0-only](LICENSE). This repository excludes third-party runtimes, model weights and personal documents. PyMuPDF, MinerU, PaddleOCR and models have their own terms.
 
 Copyright © 2026 LocalBookExtractor contributors.

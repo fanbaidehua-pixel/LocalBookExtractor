@@ -4,6 +4,8 @@
 
 ## 不装 Python，直接阅读和摘选
 
+v0.17.1 阅读器跳过明确标记的隐藏形状和隐藏组合的子元素。对旧版 JSONL，也会读取保留下来的形状 XML 中的隐藏属性。完整课件包仍保留原文、讲者备注和隐藏内容。旧版已导出的网页只含明文时，无法恢复丢失的隐藏标记。分享前请核对全部已选内容。
+
 1. 完整解压下载的源代码，双击 `Reader.html`。也可以只保存该 HTML 文件，始终用可信来源的副本。在浏览器打开后，先试着搜索“露点”。
 2. 点“打开本地文件”，选择一份 UTF-8 编码的 TXT、`ai_package/elements.jsonl` 或人工校正后的 `review/elements_effective.jsonl`。后者保留在资料包内。单次最多读取 64 MiB、10 万段。TXT 按原始行号显示；JSONL 使用记录的页码。
 3. 点击需要的段落。跨页、搜索和清除搜索词都不会清空勾选项。“只看已选”会清除搜索条件，显示全部勾选项。先审阅一遍，再保存为单文件 HTML 或纯文本。关闭网页会丢失未导出的选择。
@@ -41,6 +43,8 @@ PPTX 轻量读取按演示顺序处理原生文字与表格，跳过标记为隐
 安装器检查依赖包的文件名和 SHA-256。缺失、额外或变动的 wheel 会使安装停止。哈希只能检查与本地清单的一致性，不能证明清单来源可信。基础环境不含 OCR 引擎、权重或 Office。离线模式不能和 `--mineru` 或 `--paddle` 同用。
 
 ## English
+
+The v0.17.1 reader skips marked hidden shapes and descendants of hidden groups. It also checks the retained shape XML in older JSONL exports. Full desktop packages still retain hidden content and notes. A previously flattened text or HTML file may lack the information needed to identify hidden text. Review every selected passage before sharing.
 
 ### Read and select without installing Python
 

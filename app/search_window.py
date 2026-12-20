@@ -34,6 +34,20 @@ def hit_summary(hit, terms, limit=64):
     return ('…' if start else '') + text[start:start+limit] + ('…' if start+limit < len(text) else '')
 
 
+def source_choices(entries):
+    """Only add a path for duplicate titles. Identity is always the source key."""
+    from collections import Counter
+    sources = {entry.source_key: entry.source for entry in entries}
+    counts = Counter(sources.values())
+    labels = {}
+    for key, title in sorted(sources.items(), key=lambda pair: (pair[1], pair[0])):
+        name = title if counts[title] == 1 and title != '全部来源' else f'{title} · {key}'
+        while name in labels or name == '全部来源':
+            name += ' · ' + key
+        labels[name] = key
+    return labels
+
+
 class SearchWindow(tk.Toplevel):
     PAGE_SIZE = 200
 
@@ -55,6 +69,7 @@ class SearchWindow(tk.Toplevel):
         self._generation = 0
         self._closed = False
         self.advanced_conditions = None
+        self._source_keys = {}
         self.highlight_terms = []
         self._build()
         self._timer = self.after(100, self._poll)
@@ -232,10 +247,11 @@ class SearchWindow(tk.Toplevel):
                 if event == 'loaded':
                     self.index = value
                     self.search_button.configure(state='normal')
-                    names = ['全部来源'] + sorted({entry.source for entry in value.entries})
-                    self.source_box['values'] = names
-                    if self.source_var.get() not in names:
-                        self.source_var.set('全部来源')
+                    previous = self._source_keys.get(self.source_var.get())
+                    self._source_keys = source_choices(value.entries)
+                    self.source_box['values'] = ['全部来源', *self._source_keys]
+                    self.source_var.set(next((name for name, key in self._source_keys.items()
+                                              if key == previous), '全部来源'))
                     self.status_var.set(f'已载入 {len(value.entries)} 个元素；刷新可纳入新资料。集合复制的来源可能重复显示。\n' + '\n'.join(value.warnings[:2]))
                 elif event == 'results':
                     self.hits, suggestions = value
@@ -301,7 +317,9 @@ class SearchWindow(tk.Toplevel):
     def _filter(self):
         kinds = {'文字': {'text', 'paragraph_title', 'doc_title', 'ref_text', 'list', 'notes', 'speaker_note', 'index', 'header', 'footer', 'page_number', 'unknown', 'code'},
                  '图片 / 图表': {'image', 'chart', 'shape', 'group'}, '公式': {'equation'}, '表格': {'table'}}.get(self.kind_var.get())
-        self.filtered = [hit for hit in self.hits if (self.source_var.get() == '全部来源' or hit.entry.source == self.source_var.get()) and
+        label = self.source_var.get()
+        key = self._source_keys.get(label)
+        self.filtered = [hit for hit in self.hits if (label == '全部来源' or hit.entry.source_key == key) and
                          (kinds is None or hit.entry.kind in kinds) and
                          (not self.direct_only_var.get() or not hit.candidate)]
         self.offset = 0

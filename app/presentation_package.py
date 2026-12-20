@@ -2,7 +2,6 @@
 """Evidence-first presentation extraction. No summarization or semantic deduplication."""
 from __future__ import annotations
 
-import csv
 import hashlib
 import json
 import os
@@ -17,6 +16,7 @@ from pathlib import Path
 
 from PIL import Image
 from ai_package import _commit_output
+from record_io import json_rows, write_table
 from pipeline import BookProcessor, CancelledError, ProcessResult, _atomic_json, _locked_job, _safe_name, _sha256
 
 PRESENTATION_EXTENSIONS = {'.ppt', '.pptx', '.pps', '.ppsx', '.pot', '.potx', '.pptm', '.ppsm', '.potm'}
@@ -214,11 +214,14 @@ def extract_ooxml(path, root, previews, processor):
                 tree=_xml(z.read(part))
                 relations=_relationships(z,part)
                 page_records=[]
-                def visit(container, transform=(1,1,0,0), parent=None):
+                def visit(container, transform=(1,1,0,0), parent=None, parent_hidden=False):
                     sx,sy,tx,ty=transform
                     for node in container:
                         kind=node.tag.rsplit('}',1)[-1]
                         if kind not in {'sp','pic','graphicFrame','grpSp','cxnSp'}: continue
+                        props = node.find('./*/p:cNvPr', NS)
+                        hidden = parent_hidden or (props is not None and
+                                  props.get('hidden', '0').strip().lower() in {'1', 'true', 'on'})
                         xfrm=node.find('p:grpSpPr/a:xfrm',NS) if kind=='grpSp' else node.find('p:spPr/a:xfrm',NS)
                         if kind=='graphicFrame': xfrm=node.find('p:xfrm',NS)
                         off=xfrm.find('a:off',NS) if xfrm is not None else None
@@ -233,11 +236,12 @@ def extract_ooxml(path, root, previews, processor):
                         ident=f'S{number:04d}-E{len(page_records)+1:04d}'
                         text=_paragraph_text(node) if kind!='grpSp' else ''
                         element_type='image' if kind=='pic' else 'group' if kind=='grpSp' else 'text' if text else 'shape'
-                        table=node.find('.//a:tbl',NS)
+                        table=node.find('.//a:tbl',NS) if kind == 'graphicFrame' else None
                         if table is not None: element_type='table'
                         if node.find('.//{http://schemas.openxmlformats.org/drawingml/2006/chart}chart') is not None: element_type='chart'
                         if any(n.tag.endswith('}oMath') for n in node.iter()): element_type='equation'
                         rec={'id':ident,'page':number,'slide':number,'type':element_type,'text':text,
+                             'order':len(page_records)+1,'hidden':hidden,
                              'bbox':bbox,'parent_id':parent,'source_xml_part':part,
                              'source_block':{'ooxml':ET.tostring(node,encoding='unicode')},'asset_paths':[]}
                         for n in node.iter():
@@ -259,7 +263,7 @@ def extract_ooxml(path, root, previews, processor):
                         if table is not None:
                             rows=[[_paragraph_text(cell) for cell in row.findall('a:tc',NS)] for row in table.findall('a:tr',NS)]
                             csv_path=f'tables/{ident}.csv'
-                            with (root/csv_path).open('w',encoding='utf-8-sig',newline='') as f: csv.writer(f).writerows(rows)
+                            write_table(root/csv_path, rows)
                             rec['table_rows']=rows
                             rec['table_path']=csv_path
                         if xfrm is not None and (xfrm.get('rot') or xfrm.get('flipH') or xfrm.get('flipV')):
@@ -273,7 +277,7 @@ def extract_ooxml(path, root, previews, processor):
                                 csx=float(ext.get('cx'))/max(float(child_ext.get('cx')),1)
                                 csy=float(ext.get('cy'))/max(float(child_ext.get('cy')),1)
                                 child_transform=(sx*csx,sy*csy,tx+sx*(float(off.get('x'))-csx*float(child_off.get('x'))),ty+sy*(float(off.get('y'))-csy*float(child_off.get('y'))))
-                            visit(node,child_transform,ident)
+                            visit(node,child_transform,ident,hidden)
                 visit(tree.find('p:cSld/p:spTree',NS))
                 for rel in relations.values():
                     if rel['type'].endswith('/notesSlide') and not rel['external']:
@@ -284,9 +288,12 @@ def extract_ooxml(path, root, previews, processor):
                             text=_paragraph_text(node)
                             if text:
                                 page_records.append({'id':f'S{number:04d}-E{len(page_records)+1:04d}',
-                                    'page':number,'slide':number,'type':'speaker_note','text':text,'bbox':None,
+                                    'page':number,'slide':number,'order':len(page_records)+1,
+                                    'type':'speaker_note','text':text,'bbox':None,
                                     'source_xml_part':rel['target'],'source_block':{'ooxml':ET.tostring(node,encoding='unicode')}})
                 if tree.find('p:timing',NS) is not None: warnings.append(f'第{number}页含动画，未展开动画帧')
+                if any(record.get("hidden") for record in page_records):
+                    warnings.append(f'第{number}页含隐藏形状，已保留并标记，摘选时默认跳过')
                 if tree.get('show', '1').lower() in {'0', 'off', 'false'}:
                     for record in page_records:
                         record['slide_hidden'] = True
@@ -308,7 +315,7 @@ def extract_ooxml(path, root, previews, processor):
 def validate_presentation(root):
     root=Path(root).resolve()
     index=json.loads((root/'index.json').read_text(encoding='utf-8'))
-    records=[json.loads(line) for line in (root/'elements.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+    records=list(json_rows(root/'elements.jsonl'))
     errors=[]
     def check(path):
         p=(root/path).resolve()

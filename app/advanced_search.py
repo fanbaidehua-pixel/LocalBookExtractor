@@ -8,6 +8,7 @@ import re
 import tempfile
 from dataclasses import asdict, dataclass, field as data_field
 from pathlib import Path
+from bisect import bisect_left
 
 from material_search import Hit, VISUAL, normalized
 
@@ -158,42 +159,54 @@ def search(index, conditions):
         page = [entry for entry in page if allowed(entry)]
         if not page:
             continue
+        # Normalize and test each element once. All page-scope hits can
+        # share one immutable evidence string instead of copying it N times.
+        fields = [texts(entry) for entry in page]
+        anchored = [any(term in text for term in positive for text in group) for group in fields]
+
+        def evidence(first, end):
+            return '\n\n'.join(f'依据：{page[j].element_id}\n{page[j].text}\n{page[j].structure}'
+                                for j in range(first, end) if anchored[j])
+
+        if conditions.scope == 'page':
+            if not matches([text for group in fields for text in group]):
+                continue
+            shared = evidence(0, len(page))
+
         matched = []
         for i, entry in enumerate(page):
-            unit = (page if conditions.scope == 'page' else
-                    page[max(0, i-conditions.radius):i+conditions.radius+1] if conditions.scope == 'near' else [entry])
-            if not matches([text for item in unit for text in texts(item)]):
-                continue
-            local = matches(texts(entry))
-            anchor = any(term in text for term in positive for text in texts(entry))
-            if not local and not anchor and entry.kind not in VISUAL:
-                continue
-            if not local and not anchor and not conditions.include_context:
-                continue
-            if not local and not anchor and entry.kind in VISUAL:
+            local = matches(fields[i])
+            if conditions.scope == 'element':
+                if not local:
+                    continue
+                first, end = i, i+1
+            elif conditions.scope == 'near':
+                first, end = max(0, i-conditions.radius), min(len(page), i+conditions.radius+1)
+                if not matches([text for group in fields[first:end] for text in group]):
+                    continue
+            if not local and not anchored[i]:
+                if entry.kind not in VISUAL or not conditions.include_context:
+                    continue
                 reason, score = '范围内图片 / 公式 / 表格候选', 25
             elif not local:
-                reason, score = '同页组合命中候选' if conditions.scope == 'page' else '邻近组合命中候选', 60
+                reason = '同页组合命中候选' if conditions.scope == 'page' else '邻近组合命中候选'
+                score = 60
             else:
                 reason, score = '元素条件直接命中', 100
-            evidence_items = [item for item in unit if any(term in text for term in positive for text in texts(item))]
-            evidence = '\n\n'.join(f'依据：{item.element_id}\n{item.text}\n{item.structure}' for item in evidence_items)
-            hits[entry.key] = Hit(entry, reason, evidence, score, not local)
-            matched.append(entry)
-        if conditions.scope == 'element' and conditions.include_context and matched:
-            for entry in page:
+            detail = shared if conditions.scope == 'page' else evidence(first, end)
+            hits[entry.key] = Hit(entry, reason, detail, score, not local)
+            matched.append(i)
+        if conditions.scope == 'element' and conditions.include_context and matched and not expression_has_not:
+            for i, entry in enumerate(page):
                 if entry.kind not in VISUAL or entry.key in hits:
                     continue
-                # Negative conditions must also hold on the candidate itself.
-                if any(term in text for term in negatives for text in texts(entry)):
+                if any(term in text for term in negatives for text in fields[i]):
                     continue
-                # An expression with NOT is not widened via context: avoid bypassing its exclusions.
-                if expression_has_not:
-                    continue
-                anchor = min(matched, key=lambda item: abs(page.index(item)-page.index(entry)))
-                near = abs(page.index(anchor)-page.index(entry)) <= conditions.radius
+                j = bisect_left(matched, i)
+                closest = min(matched[max(0, j-1):j+1], key=lambda pos: abs(pos-i))
+                near = abs(closest-i) <= conditions.radius
                 hits[entry.key] = Hit(entry, '邻近正文候选' if near else '同页内容候选',
-                                      f'依据：{anchor.element_id}\n{anchor.text}\n{anchor.structure}', 50 if near else 25, True)
+                                      evidence(closest, closest+1), 50 if near else 25, True)
     return sorted((hit for hit in hits.values() if not conditions.kinds or hit.entry.kind in conditions.kinds),
                   key=lambda hit: (-hit.score, hit.entry.source, hit.entry.page, hit.entry.order))
 

@@ -1,6 +1,66 @@
-# 0.17.0 验证记录 · Verification
+# 0.17.1 最终修复版 · Verification
 
-[中文说明](../README.md) · [English README](../README.en.md)
+[中文说明](../README.md) · [English README](../README.en.md) · [离线阅读与安装](offline.md)
+
+2026-12-20 · Windows x64 · CPython 3.12.10 · Edge
+
+## 复验方式
+
+按 [安装说明](../README.md) 准备基础环境。在具有图形桌面的 Windows 会话中，从项目根目录运行以下命令。
+
+```powershell
+.\Start.cmd --check
+.\Start.cmd --demo
+.\runtime\appenv\Scripts\python.exe -I -X utf8 app\portable_runtime.py appenv --tests discover -s tests -v
+```
+
+基础环境共 138 项测试通过，包括 115 项原有测试和 [23 项新增回归测试](../tests/test_final_patch.py)。安装包使用项目固定的 14 个基础依赖，已用本地 wheelhouse 禁用软件源完成安装。内置示例检索 `droplets`，核对原页为第 2 页，编号 `P0002-E0003`。
+
+## 修复清单
+
+| 编号 | 复验场景与结果 |
+| --- | --- |
+| 1 | 复核末尾空白页会显示原页并清空旧选中项，无法误写前一页 |
+| 2 | 保存前核对原始元素与校正视图指纹。旧窗口不能覆盖重新识别的元素或较新的修正 |
+| 3 | 空白、截断、重复编号、错误页码和与校正记录不符的视图均被拒绝 |
+| 4 | 追加来源时先验证完整候选快照。模拟损坏后旧指针仍可读，修复再试可以继续 |
+| 5 | 首次生成 PDF 任务与续跑使用同一任务锁，阻止同时写入 |
+| 6 | 在标注副本上统一旋转方向。0°、90°、180°、270° 文字样本与标注框位置相符 |
+| 7 | 桌面版标记隐藏形状及组合子项。阅读器跳过隐藏文字，也能读取旧索引保留的隐藏属性 |
+| 8 | CSV 引用全部字段，并为可能被解释为公式的值加文本前缀。原始提取值留在 PDF 单元格 JSON 或课件表格记录中 |
+| 9 | OCR 结果出现重复、缺失或越界页码时不提交，不替换旧资料包 |
+| 10 | 模拟主引擎退出成功但缺少结构文件，启用的备用引擎接手并生成可验证的资料包 |
+| 11 | 集合在首个子任务开始前中断，续跑保留主、备用识别与表格设置，下载选项以当前选择为准 |
+| 12 | 整页扫描背景与后续小插图使用不同的引用，续跑后可找到正确图片 |
+| 13 | 首次写入页数前中断时，续跑从校验过的归档 PDF 恢复页数 |
+| 14 | 数字检索不再匹配坐标、尺寸等元数据，表格中的数字可以检索 |
+| 15 | 默认检索和书籍地图都使用校正视图。原始记录保留供核对 |
+| 16 | 先暂存校正、导航与索引，校验后统一提交。模拟最后一步写入失败及回滚中断，重开后可恢复 |
+| 17 | 集合检索汇总各来源警告，能定位到来源编号和已知的待核对页 |
+| 18 | 课件按页记录元素顺序，旧索引按行顺序补足，远处图片只列为同页候选 |
+| 19 | 高级检索共用同页证据，按排序位置确定最近的直接命中 |
+| 20 | JSONL 按物理行读取，修正里有 U+2028 或 U+2029 也可以追加到集合 |
+| 21 | 普通来源筛选按唯一标识区分同名资料，重名时显示路径 |
+| 22 | 每页独立保存检查点，阶段结束时汇总清单。重启可复用已验证的页图 |
+
+## 性能与使用边界
+
+- **搜索。** 同一页放入 320 个交替排列的合成文字和图片元素，每隔一个元素命中。高级元素检索开启上下文，连续三次测量中位数从约 1,313 毫秒降至约 0.87 毫秒。测量范围是已载入索引的检索函数。
+- **断点写入。** 每页 240 × 160 PDF 点、6 行相同文字，按 80 DPI 渲染，关闭表格、OCR 和资料包生成。600 页时清单及检查点累计写入从约 104.1 MB 降至 1.10 MB，单次总耗时从 4.34 秒降至 3.72 秒。240 页时写入从 16.89 MB 降至 0.44 MB，总耗时从 1.34 秒增至 1.52 秒。逐页落盘增加了文件数量，具体速度受磁盘、页面结构和系统负载影响。
+- **兼容与分享。** 先用 v0.17.0 生成带人工修正的资料包和集合，再用新版检索和追加，原始元素文件未变。Edge 中使用合成资料检查了中英文、跨页选择、隐藏形状与组合、TXT 和 HTML 导出及重新打开、非法输入和 1240、390、320 像素视口。测试页面未向外部主机发起请求。
+- **限制。** 本次实际解析了合成 PDF 与 PPTX XML。PowerPoint 渲染和 OCR 引擎利用模拟结果验证，不包含新一轮真实 Office、模型下载或 OCR 准确率测试。CSV 保护仅用于降低自动公式解释风险，表格软件的导入及再次保存方式会影响结果。需要保留原值时请使用原件或结构记录。
+
+## English
+
+The final patch passed 138 tests, including 23 new regressions. It prevents stale review edits and partial collection publication, checks OCR page identity, retains extraction settings on resume, aligns rotated PDF annotations and keeps corrected text consistent across search and the book map. Hidden slide shapes stay out of excerpts. CSV output marks formula-like values as text and preserves extracted cells separately.
+
+A synthetic dense-page query took about 0.87 ms versus 1,313 ms previously, measured as the median of three runs on a loaded index. Aggregate checkpoint and manifest writes for a 600-page fixture fell from about 104.1 MB to 1.10 MB. Per-page files have a cost. A 240-page run took 1.52 seconds versus 1.34 seconds previously. Timings are specific to the fixtures and machine.
+
+The tests included legacy jobs and collections, offline core setup, actual PDF rendering, PPTX XML extraction and Edge selection/export. This release used mocked Office rendering and OCR outputs. Results do not measure real-world OCR accuracy or guarantee every document layout.
+
+## 历史记录 · 0.17.0
+
+下列内容为旧版本当时的验证记录。The remaining notes describe earlier releases.
 
 2026-12-20 · Windows 11 x64 · CPython 3.12.10
 

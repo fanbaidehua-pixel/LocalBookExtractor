@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from ai_package import validate_package
+from record_io import checked_view, json_rows
 from config import PROJECT_ROOT
 from pipeline import BookProcessor, CancelledError, ProcessOptions, _atomic_json, _locked_job, _safe_name, _sha256
 from presentation_package import PRESENTATION_EXTENSIONS, PresentationProcessor, validate_presentation
@@ -35,6 +36,8 @@ def package_root(path):
 
 
 def validate_source(root):
+    if (root.parent / ".review-pending").exists():
+        raise ValueError("复核尚未提交，请先打开复核窗口恢复后再追加。")
     index=json.loads((root/'index.json').read_text(encoding='utf-8'))
     result=validate_presentation(root) if index.get('kind')=='presentation' else validate_package(root)
     if not result['passed']: raise ValueError('来源包不完整：'+';'.join(result['errors'][:5]))
@@ -44,33 +47,77 @@ def validate_source(root):
     return index
 
 
-def validate_collection(root):
-    root=Path(root).resolve()
-    pointer=json.loads((root/'package.json').read_text(encoding='utf-8'))
-    snapshot=safe_path(root,pointer['snapshot'])
-    index=json.loads((snapshot/'index.json').read_text(encoding='utf-8'))
-    if index['revision']!=pointer['revision']: raise ValueError('集合版本指针不一致')
-    ids=set()
-    source_by_id={s['id']:s for s in index['sources']}
-    if len(source_by_id)!=len(index['sources']): raise ValueError('来源编号重复')
-    for source in index['sources']:
-        folder=safe_path(root,source['path'])
-        actual=validate_source(folder)
-        if actual['source_sha256']!=source['sha256']: raise ValueError('来源哈希变化')
-    count=0
-    for line in (snapshot/'elements.jsonl').read_text(encoding='utf-8').splitlines():
-        if not line.strip(): continue
-        rec=json.loads(line)
-        if rec['id'] in ids: raise ValueError('跨文件元素编号重复')
-        ids.add(rec['id'])
-        if rec['source_id'] not in source_by_id: raise ValueError('元素来源不存在')
-        for key in ('crop_path','mineru_asset_path','table_path','preview_path'):
-            if rec.get(key) and not safe_path(root,rec[key]).is_file(): raise ValueError('元素引用缺失')
-        for asset in rec.get('asset_paths',[]):
-            if not safe_path(root,asset).is_file(): raise ValueError('元素素材缺失')
-        count+=1
-    if count!=index['element_count']: raise ValueError('集合元素数量不一致')
-    return {'passed':True,'source_count':len(index['sources']),'element_count':count,'revision':index['revision']}
+def _source_rows(root, source):
+    folder = safe_path(root, source["path"])
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+    prefix = source["id"] + "-"
+    for rec in checked_view(folder, index):
+        rec["local_id"] = rec["id"]
+        rec["id"] = prefix + rec["id"]
+        rec["source_id"] = source["id"]
+        rec["source_package"] = source["path"]
+        rec["source_block_path_base"] = source["path"]
+        if rec.get("parent_id"):
+            rec["parent_id"] = prefix + rec["parent_id"]
+        for key in ("crop_path", "mineru_asset_path", "table_path", "preview_path"):
+            if rec.get(key):
+                rec[key] = source["path"] + "/" + rec[key].replace("\\", "/")
+        if rec.get("asset_paths"):
+            rec["asset_paths"] = [source["path"] + "/" + p for p in rec["asset_paths"]]
+        yield rec
+
+
+def validate_collection(root, pointer=None, cancel=None):
+    """Validate an unpublished snapshot or, by default, the live one."""
+    root = Path(root).resolve()
+    if pointer is None:
+        pointer = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    snapshot = safe_path(root, pointer["snapshot"])
+    for key, filename in (("index", "index.json"), ("elements", "elements.jsonl"), ("catalog", "catalog.md")):
+        target = safe_path(root, pointer[key])
+        if target != snapshot / filename or not target.is_file():
+            raise ValueError("集合索引指向了不同的快照或文件缺失")
+    index = json.loads((snapshot / "index.json").read_text(encoding="utf-8"))
+    if index["revision"] != pointer["revision"] or index["files"]["elements"] != pointer["elements"]:
+        raise ValueError("集合版本指针不一致")
+    sources = index["sources"]
+    if len({s["id"] for s in sources}) != len(sources):
+        raise ValueError("来源编号重复")
+    count = 0
+    stream = json_rows(snapshot / "elements.jsonl")
+    ids = set()
+    for source in sources:
+        if cancel:
+            cancel()
+        actual = validate_source(safe_path(root, source["path"]))
+        if (actual["source_sha256"] != source["sha256"]
+                or actual["element_count"] != source["element_count"]
+                or actual["page_count"] != source["page_count"]):
+            raise ValueError("来源哈希、页数或元素数量变化")
+        local_count = 0
+        for expected in _source_rows(root, source):
+            if cancel:
+                cancel()
+            rec = next(stream, None)
+            if rec is None or rec != expected:
+                raise ValueError("集合与来源元素不一致：" + expected["id"])
+            if rec["id"] in ids:
+                raise ValueError("跨文件元素编号重复")
+            ids.add(rec["id"])
+            for key in ("crop_path", "mineru_asset_path", "table_path", "preview_path"):
+                if rec.get(key) and not safe_path(root, rec[key]).is_file():
+                    raise ValueError("元素引用缺失")
+            for asset in rec.get("asset_paths", []):
+                if not safe_path(root, asset).is_file():
+                    raise ValueError("元素素材缺失")
+            local_count += 1
+        if local_count != source["element_count"]:
+            raise ValueError("集合来源的元素数量不一致：" + source["id"])
+        count += local_count
+    if (next(stream, None) is not None or count != index["element_count"]
+            or sum(s["page_count"] for s in sources) != index["page_count"]):
+        raise ValueError("集合元素数量或总页数不一致")
+    return {"passed": True, "source_count": len(sources), "element_count": count, "revision": index["revision"]}
 
 
 class CollectionProcessor(BookProcessor):
@@ -101,7 +148,6 @@ class CollectionProcessor(BookProcessor):
         self._last_progress=0
         root=manifest_path.parent
         state=json.loads(manifest_path.read_text(encoding='utf-8'))
-        state.setdefault('settings', {})['offline_only'] = self.offline_only
         self._report(f'正在更新资料集合：{root}',.01)
         if state.get('kind')!='material_collection': raise ValueError('请选择资料集合的manifest.json')
         if state.get('schema_version')!=1: raise ValueError('资料集合版本不受支持')
@@ -118,7 +164,18 @@ class CollectionProcessor(BookProcessor):
                 if any(s['id']==operation['id'] for s in state['sources']): operation['status']='committed'
         active=[op for op in state['operations'] if op['status'] not in {'committed','duplicate'}]
         if active and (files or base): raise ValueError('存在未完成追加，请先使用“继续中断任务”，避免混接新批次')
+        # A queued file may not have a child manifest yet. Keep the original
+        # extraction mode while always honoring the current download choice.
+        saved = state.get("settings", {}) if active else {}
+        settings = {"offline_only": self.offline_only}
+        for key in ("run_mineru", "paddle_fallback", "extract_tables"):
+            setting = saved.get(key, getattr(self, key))
+            if type(setting) is not bool:
+                raise ValueError("集合解析选项无效：" + key)
+            settings[key] = setting
+        state["settings"] = settings
         inputs=[]
+        result = None
         if base: inputs.append(('package',str(package_root(base))))
         for file in files:
             file=Path(file).resolve()
@@ -198,9 +255,7 @@ class CollectionProcessor(BookProcessor):
                             if old.get('ai_package',{}).get('status')!='completed' or primary_failed or old.get('status') in {'cancelled','failed','processing'}:
                                 self.child.resume(job_manifest)
                         else:
-                            options = ProcessOptions(offline_only=self.offline_only, run_mineru=self.run_mineru,
-                                                     native_package=not self.run_mineru, extract_tables=self.extract_tables,
-                                                     paddle_fallback=self.paddle_fallback)
+                            options = ProcessOptions(native_package=not settings["run_mineru"], **settings)
                             result=self.child.process(archive,root/'work'/operation['id'],options)
                             job_manifest=result.manifest_path
                         operation['job_manifest']=job_manifest.relative_to(root).as_posix()
@@ -221,14 +276,17 @@ class CollectionProcessor(BookProcessor):
                         'page_count':source_index['page_count'],'element_count':source_index['element_count'],
                         'warnings':source_index.get('warnings',source_index.get('review',{}).get('issues',[]))}
                 candidate_sources=state['sources']+[source]
-                self._publish(root,state['revision']+1,candidate_sources)
+                result = self._publish(root,state['revision']+1,candidate_sources)
                 state['sources']=candidate_sources
                 state['revision']+=1
                 operation['status']='committed'
                 _atomic_json(manifest_path,state)
+            if result is None:
+                result = (validate_collection(root, cancel=self._check_cancelled) if state["sources"] else
+                          {"source_count": 0, "revision": 0, "element_count": 0})
+            state.pop("error", None)
             state['status']='completed'
             _atomic_json(manifest_path,state)
-            result=validate_collection(root) if state['sources'] else {'source_count':0,'element_count':0,'revision':0}
             self._report(f"资料集合完成｜{result['source_count']}份来源｜{result['element_count']}个元素｜版本{result['revision']}",1)
             return root
         except Exception as exc:
@@ -285,25 +343,10 @@ class CollectionProcessor(BookProcessor):
         total=0
         with (snapshot/'elements.jsonl').open('w',encoding='utf-8') as stream:
             for source in sources:
-                folder=safe_path(root,source['path'])
-                index=json.loads((folder/'index.json').read_text(encoding='utf-8'))
-                # Use a valid manual effective view where present; raw source package remains unchanged.
-                relative=index['files'].get('effective_elements') or 'elements.jsonl'
-                for line in safe_path(folder,relative).read_text(encoding='utf-8').splitlines():
-                    if not line.strip(): continue
+                for rec in _source_rows(root, source):
                     self._check_cancelled()
-                    rec=json.loads(line)
-                    rec['local_id']=rec['id']
-                    rec['id']=source['id']+'-'+rec['id']
-                    rec['source_id']=source['id']
-                    rec['source_package']=source['path']
-                    rec['source_block_path_base']=source['path']
-                    if rec.get('parent_id'): rec['parent_id']=source['id']+'-'+rec['parent_id']
-                    for key in ('crop_path','mineru_asset_path','table_path','preview_path'):
-                        if rec.get(key): rec[key]=source['path']+'/'+rec[key].replace('\\','/')
-                    if rec.get('asset_paths'): rec['asset_paths']=[source['path']+'/'+p for p in rec['asset_paths']]
-                    stream.write(json.dumps(rec,ensure_ascii=False)+'\n')
-                    total+=1
+                    stream.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    total += 1
         index={'schema_version':1,'kind':'material_collection','revision':revision,'sources':sources,
                'element_count':total,'page_count':sum(s['page_count'] for s in sources),
                'files':{'elements':(snapshot/'elements.jsonl').relative_to(root).as_posix()},
@@ -313,14 +356,12 @@ class CollectionProcessor(BookProcessor):
         for s in sources:
             catalog.append(f"- {s['id']} · {s['title']} · {s['page_count']}页 · {s['element_count']}元素 · [来源包](../../{s['path']}/README.md)")
         (snapshot/'catalog.md').write_text('\n'.join(catalog),encoding='utf-8')
-        # Validate the candidate pointer in-memory before the only visible commit point.
-        for source in sources: validate_source(safe_path(root,source['path']))
-        self._check_cancelled()
-        _atomic_json(root/'package.json',{'schema_version':1,'kind':'material_collection','revision':revision,
-                                        'snapshot':snapshot.relative_to(root).as_posix(),
-                                        'index':(snapshot/'index.json').relative_to(root).as_posix(),
-                                        'elements':index['files']['elements'],
-                                        'catalog':(snapshot/'catalog.md').relative_to(root).as_posix()})
+        pointer = {"schema_version": 1, "kind": "material_collection", "revision": revision,
+                   "snapshot": snapshot.relative_to(root).as_posix(),
+                   "index": (snapshot / "index.json").relative_to(root).as_posix(),
+                   "elements": index["files"]["elements"],
+                   "catalog": (snapshot / "catalog.md").relative_to(root).as_posix()}
+        result = validate_collection(root, pointer, self._check_cancelled)
         (root/'README.md').write_text('# 教材与课件统一资料包\n\n先读取package.json，再读取它指定的最新版index和elements。\n'
             'sources下每份资料独立保留；BOOK/PDF/PPT来源编号与原页/元素编号组成唯一引用。\n'
             '例如BOOK001-P0030-E0013、PPT001-S0030-E0013。旧来源内部编号不变，后续追加不改变已有全局编号。\n'
@@ -328,3 +369,6 @@ class CollectionProcessor(BookProcessor):
             'AI负责判断教材与课件重叠、补充、冲突；软件不删除相似知识，不把课件内容自动判为考试重点。\n'
             'versions保留历史索引；旧版引用仍有效。manifest/imports/work为续跑记录，不是AI阅读入口。\n'
             '整个目录可搬走，不依赖旧书任务目录；复制来源会额外占空间，历史版本不重复复制已提交来源。\n',encoding='utf-8')
+        self._check_cancelled()
+        _atomic_json(root / "package.json", pointer)
+        return result

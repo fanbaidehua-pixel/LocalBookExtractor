@@ -9,6 +9,8 @@ from difflib import SequenceMatcher
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from bisect import bisect_left
+from record_io import checked_view, json_rows
 
 VISUAL = {'image', 'chart', 'table', 'equation', 'shape', 'group'}
 TEXT_FIELDS = {'text', 'caption', 'content', 'latex', 'formula', 'table_rows', 'notes', 'title', 'label'}
@@ -18,20 +20,46 @@ def normalized(text):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(text))).casefold()
 
 
-def nested_text(value, depth=0):
+def nested_text(value, depth=0, *, cell=False):
+    """Index content fields, not coordinates, page indices or arbitrary arrays."""
     if depth > 20:
         return ''
     if isinstance(value, dict):
         parts = []
         for key, item in value.items():
-            if key in {'asset_paths', 'paths', 'images', 'image_path', 'crop_path', 'preview_path', 'href', 'metadata'}:
-                continue
-            if key in TEXT_FIELDS or isinstance(item, (dict, list)):
-                parts.append(nested_text(item, depth+1))
-        return '\n'.join(parts)
+            if key in TEXT_FIELDS:
+                parts.append(nested_text(item, depth+1, cell=key == 'table_rows'))
+            elif key in {'source_block', 'blocks', 'lines', 'spans', 'children', 'cells', 'rows', 'paddle_block'}:
+                if isinstance(item, (dict, list)):
+                    parts.append(nested_text(item, depth+1))
+        return '\n'.join(part for part in parts if part)
     if isinstance(value, list):
-        return '\n'.join(nested_text(item, depth+1) for item in value)
-    return str(value) if isinstance(value, (str, int, float)) else ''
+        fields = (nested_text(item, depth+1, cell=cell) for item in value)
+        return '\n'.join(part for part in fields if part)
+    if isinstance(value, str) or (cell and type(value) in (int, float)):
+        return str(value)
+    return ''
+
+
+def structure_for(record):
+    # If a human replaced the visible text, its raw OCR payload remains
+    # available for audit but cannot silently re-enter normal search.
+    original = record.get('original_values') or {}
+    if any(k in original and original[k] != record.get(k) for k in ('text', 'caption')):
+        return ''
+    keys = ('source_block', 'table_rows', 'latex', 'formula', 'notes')
+    return nested_text({k: record[k] for k in keys if k in record})
+
+
+def source_warning(source):
+    issues = source.get('warnings') or []
+    if not issues:
+        return ''
+    pages = sorted({issue['page'] for issue in issues
+                    if isinstance(issue, dict) and type(issue.get('page')) is int})
+    label = '、'.join(map(str, pages[:10])) + ('…' if len(pages) > 10 else '')
+    details = f'，涉及第 {label} 页' if pages else ''
+    return f"{source['id']} · {source.get('title', '')}：{len(issues)} 项来源警告{details}，请复核原件。"
 
 
 def contained(root, relative):
@@ -129,39 +157,43 @@ class SearchIndex:
                     index_path = contained(package, pointer['index'])
                     index = json.loads(index_path.read_text(encoding='utf-8'))
                     elements_path = contained(package, pointer['elements'])
+                    rows = json_rows(elements_path)
                     sources = {s['id']: s for s in index['sources']}
                 else:
                     index = json.loads((package / 'index.json').read_text(encoding='utf-8'))
-                    elements_path = contained(package, index['files'].get('effective_elements') or index['files'].get('elements', 'elements.jsonl'))
+                    rows = checked_view(package, index)
                     sources = {}
                 title = Path(manifest.get('source', {}).get('original_path') or job.name).stem
                 local_entries = []
-                with elements_path.open(encoding='utf-8') as stream:
-                    for line in stream:
-                        if not line.strip():
-                            continue
-                        record = json.loads(line)
-                        source = sources.get(record.get('source_id'), {})
-                        base = contained(package, source['path']) if source else package
-                        page = int(record.get('page') or 0)
-                        preview = contained(package, record.get('preview_path'))
-                        if not preview:
-                            for pattern in ('page', 'slide'):
-                                path = contained(base, f'source/pages/{pattern}_{page:04d}.png')
-                                if path.is_file():
-                                    preview = path
-                                    break
-                        text = '\n'.join(str(record.get(k) or '') for k in ('text', 'caption'))
-                        structure = nested_text({k: record[k] for k in ('source_block', 'table_rows', 'latex', 'formula', 'notes') if k in record})
-                        local_entries.append(Entry(
-                            key=str(package) + '::' + str(record['id']), element_id=str(record['id']),
-                            source=source.get('title') or title, source_key=str(base), page=page,
-                            order=int(record.get('order') or 0), kind=str(record.get('type') or 'unknown'),
-                            text=text, structure=structure,
-                            crop=contained(package, record.get('crop_path') or record.get('mineru_asset_path')),
-                            preview=preview, package=base))
-                        if progress and len(local_entries) % 500 == 0:
-                            progress(f'正在读取 {title}；当前已读取 {len(entries)+len(local_entries)} 个元素')
+                order_by_page = Counter()
+                for record in rows:
+                    source = sources.get(record.get('source_id'), {})
+                    if collection and not source:
+                        raise ValueError('集合元素的来源不存在')
+                    base = contained(package, source['path']) if source else package
+                    page = int(record.get('page') or 0)
+                    order_by_page[(base, page)] += 1
+                    preview = contained(package, record.get('preview_path'))
+                    if not preview:
+                        for pattern in ('page', 'slide'):
+                            path = contained(base, f'source/pages/{pattern}_{page:04d}.png')
+                            if path.is_file():
+                                preview = path
+                                break
+                    text = '\n'.join(str(record.get(k) or '') for k in ('text', 'caption'))
+                    local_entries.append(Entry(
+                        key=str(package) + '::' + str(record['id']), element_id=str(record['id']),
+                        source=source.get('title') or title, source_key=str(base), page=page,
+                        order=int(record.get('order') or order_by_page[(base, page)]),
+                        kind=str(record.get('type') or 'unknown'), text=text, structure=structure_for(record),
+                        crop=contained(package, record.get('crop_path') or record.get('mineru_asset_path')),
+                        preview=preview, package=base))
+                    if progress and len(local_entries) % 500 == 0:
+                        progress(f'正在读取 {title}；当前已读取 {len(entries)+len(local_entries)} 个元素')
+                if 'element_count' in index and len(local_entries) != index['element_count']:
+                    raise ValueError('检索视图与声明的元素数量不一致')
+                if collection:
+                    warnings.extend(msg for msg in map(source_warning, sources.values()) if msg)
                 entries.extend(local_entries)
                 if manifest.get('review_required') or index.get('review', {}).get('required'):
                     warnings.append(title + '：有OCR/模型待复核警告，搜索不能证明全文识别完整。')
@@ -179,7 +211,7 @@ class SearchIndex:
             direct, structure = self.direct_text[entry.key], self.structure_text[entry.key]
             if matches(direct):
                 hit = Hit(entry, '正文 / 图注直接命中', entry.text, 100)
-            elif matches(direct + structure):
+            elif all(term in direct or term in structure for term in terms):
                 hit = Hit(entry, '公式 / 表格 / 结构文字命中', entry.text + '\n' + entry.structure, 90)
             else:
                 continue
@@ -188,11 +220,13 @@ class SearchIndex:
             matching_pages[(entry.source_key, entry.page)].append(entry)
         if include_context:
             for page_key, matched in matching_pages.items():
+                matched.sort(key=lambda other: other.order)
+                orders = [other.order for other in matched]
                 for entry in self.by_page[page_key]:
                     if entry.kind not in VISUAL or entry.key in direct_keys:
                         continue
-                    neighbors = sorted(matched, key=lambda other: abs(other.order-entry.order))
-                    evidence = neighbors[0]
+                    pos = bisect_left(orders, entry.order)
+                    evidence = min(matched[max(0, pos-1):pos+1], key=lambda other: abs(other.order-entry.order))
                     near = abs(evidence.order-entry.order) <= 3
                     hits[entry.key] = Hit(entry, '邻近正文候选' if near else '同页内容候选',
                                           f'依据：{evidence.element_id}\n{evidence.text}\n{evidence.structure}',

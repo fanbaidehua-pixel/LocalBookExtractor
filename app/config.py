@@ -2,7 +2,7 @@
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-APP_VERSION = "0.17.0"
+APP_VERSION = "0.17.1"
 DATA_ROOT = PROJECT_ROOT / "data" / "books"
 LOG_ROOT = PROJECT_ROOT / "logs"
 MODEL_ROOT = PROJECT_ROOT / "models"

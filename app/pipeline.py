@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
-import csv
+from contextlib import contextmanager
 import base64
 import hashlib
 import json
@@ -20,12 +20,14 @@ from typing import Callable
 
 import pymupdf as fitz
 
-from ai_package import build_ai_package
+from ai_package import build_ai_package, validate_package
 from config import MODEL_ROOT, PROJECT_ROOT
 from portable_runtime import engine_available, runtime_command, recognition_environment, mineru_missing_models
 from engine_support import paddle_progress, read_failure
 from native_package import build_native_package
 from paddle_package import build_paddle_package, paddle_results_ready
+from record_io import write_table
+from review_commit import recover as recover_review
 
 
 ProgressCallback = Callable[[str, float], None]
@@ -111,6 +113,34 @@ def _stop_process_tree(process):
     process.wait(timeout=15)
 
 
+@contextmanager
+def _job_lock(job):
+    path = job / ".job.lock"
+    with path.open("a+b") as stream:
+        if not path.stat().st_size:
+            stream.write(b"0")
+            stream.flush()
+        stream.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("这本书正在另一个窗口处理，请等待任务结束。") from exc
+        try:
+            recover_review(job)
+            yield
+        finally:
+            if os.name == "nt":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream, fcntl.LOCK_UN)
+
+
 def _locked_job(method):
     @wraps(method)
     def guarded(self, manifest_path, *args, **kwargs):
@@ -119,26 +149,30 @@ def _locked_job(method):
             manifest_path = manifest_path / "manifest.json"
         if not manifest_path.is_file():
             raise ValueError("请选择任务目录中的 manifest.json")
-        path = manifest_path.parent / ".job.lock"
-        with path.open("a+b") as stream:
-            stream.seek(0)
-            if path.stat().st_size == 0:
-                stream.write(b"0")
-                stream.flush()
-            stream.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                try:
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                except OSError as exc:
-                    raise RuntimeError("这本书正在另一个窗口处理，请等待任务结束。") from exc
-            try:
-                return method(self, manifest_path, *args, **kwargs)
-            finally:
-                if os.name == "nt":
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        with _job_lock(manifest_path.parent):
+            return method(self, manifest_path, *args, **kwargs)
     return guarded
+
+
+def _read_checkpoints(job, manifest, options):
+    """Keep v0.17.0 embedded records, overlay only matching durable page records."""
+    pages = {r["page"]: r for r in manifest.get("pages", [])
+             if isinstance(r, dict) and type(r.get("page")) is int
+             and 1 <= r["page"] <= manifest["page_count"]}
+    for path in (job / "quality" / "checkpoints").glob("page_*.json"):
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            record = entry["record"]
+            n = record["page"]
+            if (type(n) is int and 1 <= n <= manifest["page_count"]
+                    and path.name == f"page_{n:04d}.json"
+                    and entry["source_sha256"] == manifest["source"]["sha256"]
+                    and entry["dpi"] == options.dpi and entry["extract_tables"] == options.extract_tables
+                    and all(isinstance(record.get(k), list) for k in ("images", "tables", "text_blocks"))):
+                pages[n] = record
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return [pages[n] for n in sorted(pages)]
 
 
 def _safe_name(value: str) -> str:
@@ -247,9 +281,9 @@ class BookProcessor:
             },
         }
         manifest_path = job_dir / "manifest.json"
-        _atomic_json(manifest_path, manifest)
-
-        return self._execute_job(source_copy, job_dir, dirs, options, manifest, manifest_path, input_pdf.stem)
+        with _job_lock(job_dir):
+            _atomic_json(manifest_path, manifest)
+            return self._execute_job(source_copy, job_dir, dirs, options, manifest, manifest_path, input_pdf.stem)
 
     @_locked_job
     def resume(self, manifest_path: Path) -> ProcessResult:
@@ -302,6 +336,12 @@ class BookProcessor:
         for path in dirs.values():
             path.mkdir(parents=True, exist_ok=True)
 
+        # A crash before the first page leaves a valid archive but no count.
+        with fitz.open(source_copy) as archived:
+            if archived.needs_pass or archived.page_count < 1:
+                raise ValueError("归档 PDF 无法读取或没有页面。")
+            manifest["page_count"] = archived.page_count
+        manifest["pages"] = _read_checkpoints(job_dir, manifest, options)
         prior_status = str(manifest.get("status", "unknown"))
         manifest["resume_count"] = int(manifest.get("resume_count", 0)) + 1
         manifest.setdefault("resume_history", []).append({
@@ -321,8 +361,8 @@ class BookProcessor:
 
     @_locked_job
     def prepare_ai_package(self, manifest_path: Path) -> ProcessResult:
-        self._last_progress = 0.0
         """Generate the element-level evidence package for an existing job."""
+        self._last_progress = 0.0
         self.cancel_event.clear()
         manifest_path = manifest_path.resolve()
         if manifest_path.is_dir():
@@ -341,35 +381,22 @@ class BookProcessor:
             dpi=int(settings.get("dpi", 200)),
             extract_tables=bool(settings.get("extract_tables", True)),
             run_mineru=True,
-            paddle_fallback=False,
+            paddle_fallback=bool(settings.get("paddle_fallback", False)),
             offline_only=bool(getattr(self, "resume_offline_only", True)),
             mineru_tier=str(settings.get("mineru_tier", "standard")),
         )
-        middle_json = job_dir / "mineru" / "export" / "middle_json.json"
+        if not manifest.get("page_count"):
+            with fitz.open(source_copy) as archived:
+                manifest["page_count"] = archived.page_count
         index = None
         try:
             if settings.get("native_package") and not settings.get("run_mineru"):
                 index = build_native_package(source_copy, job_dir, manifest, self._report, self._check_cancelled)
                 manifest["ai_package"] = {"status": "completed", "path": "ai_package", "engine": "pymupdf",
                                           "element_count": index["element_count"]}
-            elif middle_json.is_file():
-                self._report("正在从现有 MinerU 结果生成逐元素 AI 资料包……", 0.82)
-                index = build_ai_package(
-                    source_copy,
-                    middle_json,
-                    middle_json.parent,
-                    job_dir / "ai_package",
-                    manifest["source"]["sha256"],
-                    progress_callback=self._report,
-                    cancel_check=self._check_cancelled,
-                )
-                manifest["ai_package"] = {
-                    "status": "completed", "path": "ai_package", "element_count": index["element_count"]
-                }
             else:
-                manifest["ai_package"] = {"status": "processing"}
-                _atomic_json(manifest_path, manifest)
-                self._run_mineru(source_copy, job_dir / "mineru", options, manifest)
+                self._recognize(source_copy, job_dir, options, manifest,
+                                reuse=manifest.get("engines", {}).get("mineru") != "invalid_output")
             if manifest.get("ai_package", {}).get("status") != "completed":
                 raise RuntimeError("未能生成 AI 资料包，请查看任务警告和 logs/mineru.log")
             manifest["ai_package"]["completed_at"] = datetime.now().astimezone().isoformat()
@@ -410,9 +437,10 @@ class BookProcessor:
             for image in record.get("images", []):
                 digest = image.get("sha256")
                 image_path = image.get("path")
-                if digest and image_path:
+                if digest and image_path and image.get("storage") != "page_image_reference":
                     candidate = (dirs["document"] / image_path).resolve()
-                    if candidate.is_relative_to(job_dir.resolve()) and candidate.is_file():
+                    if (candidate.parent == dirs["images"].resolve() and candidate.is_file()
+                            and digest not in image_hashes and _sha256(candidate) == digest):
                         image_hashes[digest] = candidate.name
 
         try:
@@ -425,6 +453,9 @@ class BookProcessor:
                 if page_count < 1:
                     raise ValueError("PDF 没有可处理页面")
 
+                checkpoint_dir = dirs["quality"] / "checkpoints"
+                checkpoint_dir.mkdir(exist_ok=True)
+                _atomic_json(manifest_path, manifest)
                 for index, page in enumerate(document):
                     self._check_cancelled()
                     page_no = index + 1
@@ -437,7 +468,7 @@ class BookProcessor:
                             pixmap = fitz.Pixmap(str(old_page_path))
                             valid_checkpoint = pixmap.width > 0 and pixmap.height > 0
                             for item in old_record.get("images", []) + old_record.get("tables", []):
-                                for key in ("path", "image", "csv"):
+                                for key in ("path", "image", "csv", "cells_json"):
                                     if item.get(key):
                                         target = (job_dir / "document" / item[key]).resolve()
                                         alternatives = [target, (job_dir / item[key]).resolve()]
@@ -452,45 +483,18 @@ class BookProcessor:
                         page_record = self._process_page(document, page, page_no, dirs, options, image_hashes)
                         page_record.pop("_text", None)
                         existing_pages[page_no] = page_record
-                    manifest["pages"] = [existing_pages[n] for n in sorted(existing_pages) if 1 <= n <= page_count]
-                    _atomic_json(manifest_path, manifest)
+                        _atomic_json(checkpoint_dir / f"page_{page_no:04d}.json", {
+                            "source_sha256": source_hash, "dpi": options.dpi,
+                            "extract_tables": options.extract_tables, "record": page_record,
+                        })
 
+            manifest["pages"] = [existing_pages[n] for n in range(1, page_count + 1)]
+            _atomic_json(manifest_path, manifest)
             self._rebuild_documents(manifest, dirs, title, source_hash)
 
             if options.run_mineru:
-                mineru_output = dirs["mineru"] / "book.md"
-                if manifest["engines"].get("mineru") == "completed" and mineru_output.is_file():
-                    self._report("MinerU 识别阶段已有完整结果，跳过。", 0.78)
-                    if manifest.get("ai_package", {}).get("status") != "completed":
-                        middle_path = dirs["mineru"] / "export" / "middle_json.json"
-                        if middle_path.is_file():
-                            index = build_ai_package(source_copy, middle_path, middle_path.parent,
-                                job_dir / "ai_package", source_hash, progress_callback=self._report,
-                                cancel_check=self._check_cancelled)
-                            manifest["ai_package"] = {"status": "completed", "path": "ai_package",
-                                                      "element_count": index["element_count"]}
-                            if index.get("review", {}).get("required"):
-                                manifest["warnings"].append("资料包存在模型警告，请查看 review_issues.json。")
-                else:
-                    manifest["engines"]["mineru"] = "pending"
-                    _atomic_json(manifest_path, manifest)
-                    self._run_mineru(source_copy, dirs["mineru"], options, manifest)
-                    _atomic_json(manifest_path, manifest)
-            if options.run_mineru and options.paddle_fallback and manifest["engines"]["mineru"] != "completed":
-                paddle_dir = job_dir / "paddleocr"
-                paddle_complete = manifest["engines"].get("paddleocr") == "completed" and paddle_results_ready(paddle_dir, manifest['page_count'])
-                if paddle_complete:
-                    self._report("PaddleOCR 备用阶段已有完整结果，跳过。", 0.88)
-                else:
-                    manifest["engines"]["paddleocr"] = "pending"
-                    _atomic_json(manifest_path, manifest)
-                    self._run_paddle(source_copy, paddle_dir, options, manifest)
-                    _atomic_json(manifest_path, manifest)
-                if manifest['engines'].get('paddleocr') == 'completed' and manifest.get('ai_package', {}).get('status') != 'completed':
-                    index = build_paddle_package(source_copy, paddle_dir, job_dir/'ai_package', source_hash, self._report, self._check_cancelled)
-                    manifest['ai_package'] = {'status':'completed', 'path':'ai_package', 'engine':'paddleocr', 'element_count':index['element_count']}
-                    manifest['warnings'].append('使用Paddle备用结果生成资料包，结构/坐标/识别仍需对照原书复核。')
-                    _atomic_json(manifest_path, manifest)
+                self._recognize(source_copy, job_dir, options, manifest,
+                                reuse=manifest["engines"].get("mineru") == "completed")
 
             if not options.run_mineru and options.native_package:
                 index = build_native_package(source_copy, job_dir, manifest, self._report, self._check_cancelled)
@@ -526,11 +530,13 @@ class BookProcessor:
             self._report("处理完成。原文副本和解析结果已保存，请核对质量报告。", 1.0)
             return ProcessResult(job_dir, manifest_path, manifest["page_count"], manifest["status"])
         except CancelledError:
+            manifest["pages"] = [existing_pages[n] for n in sorted(existing_pages)]
             manifest["status"] = "cancelled"
             manifest["interrupted_at"] = datetime.now().astimezone().isoformat()
             _atomic_json(manifest_path, manifest)
             raise
         except Exception as exc:
+            manifest["pages"] = [existing_pages[n] for n in sorted(existing_pages)]
             manifest["status"] = "failed"
             manifest["error"] = f"{type(exc).__name__}: {exc}"
             _atomic_json(manifest_path, manifest)
@@ -615,8 +621,9 @@ class BookProcessor:
                     rows = table.extract()
                     stem = f"page_{page_no:04d}_table_{table_index:02d}"
                     csv_path = dirs["tables"] / f"{stem}.csv"
-                    with csv_path.open("w", newline="", encoding="utf-8-sig") as stream:
-                        csv.writer(stream).writerows(rows)
+                    write_table(csv_path, rows)
+                    cells_path = csv_path.with_suffix(".cells.json")
+                    _atomic_json(cells_path, rows)
                     clip = fitz.Rect(table.bbox)
                     table_pix = page.get_pixmap(dpi=options.dpi, clip=clip, alpha=False)
                     png_path = dirs["tables"] / f"{stem}.png"
@@ -625,6 +632,7 @@ class BookProcessor:
                         "bbox": [round(v, 3) for v in table.bbox],
                         "rows": len(rows),
                         "csv": str(csv_path.relative_to(dirs["document"].parent)),
+                        "cells_json": str(cells_path.relative_to(dirs["document"].parent)),
                         "image": str(png_path.relative_to(dirs["document"].parent)),
                     })
             except Exception as exc:
@@ -641,6 +649,81 @@ class BookProcessor:
             "tables": tables,
             "_text": page_text,
         }
+
+    def _recognize(self, source, job, options, manifest, *, reuse=False):
+        """Reaching exit code zero does not establish a usable, complete index."""
+        manifest_path = job / "manifest.json"
+        engines = manifest["engines"]
+        middle = job / "mineru" / "export" / "middle_json.json"
+        prior = manifest.get("ai_package", {})
+        output = job / "ai_package"
+        if (reuse and middle.is_file() and prior.get("status") == "completed"
+                and prior.get("engine", "mineru") == "mineru" and (output / "index.json").is_file()):
+            try:
+                saved_index = json.loads((output / "index.json").read_text(encoding="utf-8"))
+                if (saved_index.get("source_sha256") == manifest["source"]["sha256"]
+                        and saved_index.get("recognition_engine") == "mineru"
+                        and validate_package(output)["passed"]):
+                    self._report("已有完整的主引擎资料包，跳过。", 0.95)
+                    return
+            except (ValueError, OSError, KeyError, TypeError):
+                pass
+
+        manifest["ai_package"] = {"status": "processing"}
+        engines["mineru"] = "pending"
+        _atomic_json(manifest_path, manifest)
+        if reuse and middle.is_file():
+            try:
+                self._report("正在复用本地识别结果并核对页面……", 0.82)
+                self._build_primary(source, middle, output, manifest)
+            except CancelledError:
+                raise
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                self._invalid_primary(manifest, exc)
+        else:
+            self._run_mineru(source, job / "mineru", options, manifest)
+        if engines.get("mineru") == "completed" and manifest["ai_package"].get("status") != "completed":
+            self._invalid_primary(manifest, ValueError("主引擎未生成可用资料包"))
+        _atomic_json(manifest_path, manifest)
+        if engines.get("mineru") == "completed":
+            return
+        if manifest["ai_package"]["status"] == "processing":
+            manifest["ai_package"] = {"status": "failed", "error": engines.get("mineru")}
+        if not options.paddle_fallback:
+            return
+
+        self._check_cancelled()
+        results = job / "paddleocr"
+        if engines.get("paddleocr") == "completed" and paddle_results_ready(results, manifest["page_count"]):
+            self._report("备用引擎已有完整结果，正在核对。", 0.95)
+        else:
+            engines["paddleocr"] = "pending"
+            _atomic_json(manifest_path, manifest)
+            self._run_paddle(source, results, options, manifest)
+            _atomic_json(manifest_path, manifest)
+        if engines.get("paddleocr") == "completed":
+            index = build_paddle_package(source, results, output, manifest["source"]["sha256"],
+                                         self._report, self._check_cancelled)
+            manifest["ai_package"] = {"status": "completed", "path": "ai_package",
+                                      "engine": "paddleocr", "element_count": index["element_count"]}
+            manifest["warnings"].append("使用 Paddle 备用结果，坐标和文字需对照原书复核。")
+        _atomic_json(manifest_path, manifest)
+
+    def _build_primary(self, source, middle_path, output, manifest):
+        index = build_ai_package(source, middle_path, middle_path.parent,
+                                 output, manifest["source"]["sha256"],
+                                 progress_callback=self._report, cancel_check=self._check_cancelled)
+        manifest["ai_package"] = {"status": "completed", "path": "ai_package",
+                                  "engine": "mineru", "element_count": index["element_count"]}
+        manifest["engines"]["mineru"] = "completed"
+        if index.get("review", {}).get("required"):
+            manifest["warnings"].append("模型输出需要复核，详见 review_issues.json。")
+
+    @staticmethod
+    def _invalid_primary(manifest, exc):
+        manifest["engines"]["mineru"] = "invalid_output"
+        manifest["ai_package"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+        manifest["warnings"].append(f"主引擎输出未通过校验：{exc}")
 
     def _run_mineru(self, source_pdf: Path, mineru_dir: Path, options: ProcessOptions, manifest: dict) -> None:
         self._check_cancelled()
@@ -673,6 +756,8 @@ class BookProcessor:
             env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
 
         output_zip = mineru_dir / "result.zip"
+        if output_zip.exists():
+            output_zip.rename(output_zip.with_name(f"result.previous_{time.time_ns()}.zip"))
         command = runtime_command("mineruenv", "mineru-kit") + [
             "parse", str(source_pdf), "-o", str(output_zip),
             "--format", "zip", "--tier", options.mineru_tier,
@@ -730,7 +815,6 @@ class BookProcessor:
                     self._report(heartbeat, value)
                     last_emit = now
         if process.returncode == 0:
-            manifest["engines"]["mineru"] = "completed"
             try:
                 self._report("MinerU识别完成｜正在解包结构化结果……", 0.95)
                 export_dir = self._extract_mineru_zip(output_zip, mineru_dir / "export")
@@ -743,31 +827,13 @@ class BookProcessor:
                     self._externalize_mineru_images(
                         mineru_dir / "book.md", mineru_dir.parent / "images", mineru_dir.parent / "text"
                     )
-                if middle_json_path.is_file():
-                    package_index = build_ai_package(
-                        source_pdf,
-                        middle_json_path,
-                        export_dir,
-                        mineru_dir.parent / "ai_package",
-                        manifest["source"]["sha256"],
-                        progress_callback=self._report,
-                        cancel_check=self._check_cancelled,
-                    )
-                    manifest["ai_package"] = {
-                        "status": "completed",
-                        "path": "ai_package",
-                        "element_count": package_index["element_count"],
-                    }
-                    if package_index.get("review", {}).get("required"):
-                        manifest["warnings"].append("模型输出存在截断、边界框降级或缺页警告；详见 ai_package/review_issues.json，需对照原PDF复核。")
-                else:
-                    manifest["ai_package"] = {"status": "missing_middle_json"}
-                    manifest["warnings"].append("MinerU 已完成，但 ZIP 中缺少 middle_json，未生成 AI 资料包。")
+                if not middle_json_path.is_file():
+                    raise ValueError("识别压缩包缺少 middle_json.json")
+                self._build_primary(source_pdf, middle_json_path, mineru_dir.parent / "ai_package", manifest)
             except CancelledError:
                 raise
             except Exception as exc:
-                manifest["ai_package"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
-                manifest["warnings"].append(f"MinerU 已完成，但 AI 资料包生成失败：{exc}")
+                self._invalid_primary(manifest, exc)
         else:
             manifest["engines"]["mineru"] = f"failed_exit_{process.returncode}"
             manifest.setdefault('engine_errors', {})['mineru'] = read_failure(log_path)

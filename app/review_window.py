@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import threading
+from functools import partial
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -44,7 +45,7 @@ class ReviewWindow(tk.Toplevel):
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.poll_timer = self.after(100, self._poll)
-        self._background(lambda: self.service.refresh(self.manifest_path), "正在加载元素和章节索引……")
+        self._background(partial(self.service.refresh, self.manifest_path), "正在加载元素和章节索引……")
 
     def _build(self):
         bar = ttk.Frame(self, padding=10)
@@ -130,7 +131,7 @@ class ReviewWindow(tk.Toplevel):
         self.undo_button.grid(row=0, column=1, sticky="w", padx=6, pady=3)
         self.region_button = ttk.Button(actions, text="重识别当前元素区域", command=self._rerun_region)
         self.region_button.grid(row=0, column=2, sticky="w", pady=3)
-        self.rerun_pages_var = tk.StringVar(value="215")
+        self.rerun_pages_var = tk.StringVar(value="1")
         ttk.Entry(actions, textvariable=self.rerun_pages_var, width=12).grid(row=1, column=0, sticky="w", pady=3)
         self.pages_button = ttk.Button(actions, text="重识别指定页", command=self._rerun_pages)
         self.pages_button.grid(row=1, column=1, sticky="w", padx=6, pady=3)
@@ -148,16 +149,18 @@ class ReviewWindow(tk.Toplevel):
         self.status_var.set(message)
         for button in (self.save_button, self.undo_button, self.region_button, self.pages_button):
             button.configure(state="disabled")
+        # Workers must not become the last owner of a Tk window or Tcl variable.
+        package, job, events = self.package, self.job, self.events
         def run():
             try:
                 value = operation()
                 if kind == "loaded":
-                    records = read_records(self.package)
-                    state = read_state(self.job)
+                    records = read_records(package)
+                    state = read_state(job)
                     value = (value, records, effective_records(records, state))
-                self.events.put((kind, value))
+                events.put((kind, value))
             except Exception as exc:
-                self.events.put(("error", f"{type(exc).__name__}: {exc}"))
+                events.put(("error", f"{type(exc).__name__}: {exc}"))
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
 
@@ -202,18 +205,34 @@ class ReviewWindow(tk.Toplevel):
             self.issue_tree.insert("", "end", iid=str(i), text=labels.get(issue["kind"], issue["kind"]) + " " + issue.get("element_id", ""),
                                    values=(issue.get("page") or "未知",))
 
+    def _clear_element(self):
+        self.selected = None
+        self.editor.delete("1.0", "end")
+        self.type_var.set("")
+        self.caption_var.set("")
+        self.detail_var.set("本页没有选中的元素。")
+        self.save_button.configure(state="disabled")
+        self.region_button.configure(state="disabled")
+
     def _filter(self, all_pages=False):
+        selected_id = self.selected["id"] if self.selected else None
+        self._clear_element()
+        self.element_tree.delete(*self.element_tree.get_children())
         try:
             page = int(self.page_var.get())
-            count = max((r["page"] for r in self.records), default=1)
+            count = len(self.navigation.get("page_map", []))
             if not 1 <= page <= count:
                 raise ValueError()
         except ValueError:
+            self.printed_var.set("")
+            self.rerun_pages_var.set("")
+            self.page_canvas.delete("all")
+            self.crop_canvas.delete("all")
+            self.page_image_size = None
             self.status_var.set("请输入有效PDF页码。")
             return
+        self.rerun_pages_var.set(str(page))
         query = self.search_var.get().strip().casefold()
-        selected_id = self.selected["id"] if self.selected else None
-        self.element_tree.delete(*self.element_tree.get_children())
         visible = []
         for record in self.effective:
             if (all_pages or record["page"] == page) and (not query or query in (record["id"] + " " + str(record.get("text") or "") + " " + str(record.get("caption") or "")).casefold()):
@@ -227,10 +246,6 @@ class ReviewWindow(tk.Toplevel):
             self.element_tree.selection_set(target)
             self.element_tree.see(target)
         else:
-            self.selected = None
-            self.editor.delete("1.0", "end")
-            self.type_var.set("")
-            self.caption_var.set("")
             self._preview()
 
     def _search_all(self):
@@ -241,6 +256,9 @@ class ReviewWindow(tk.Toplevel):
         if not selection:
             return
         self.selected = self.effective_map[selection[0]]
+        if not (self.worker and self.worker.is_alive()):
+            self.save_button.configure(state="normal")
+            self.region_button.configure(state="normal" if self.selected.get("crop_path") else "disabled")
         self.page_var.set(str(self.selected["page"]))
         self.rerun_pages_var.set(str(self.selected["page"]))
         self.type_var.set(self.selected["type"])
@@ -336,11 +354,16 @@ class ReviewWindow(tk.Toplevel):
             os.startfile(self.package / self.selected["crop_path"])
 
     def _save_element(self):
-        if not self.selected:
+        if (not self.selected or self.page_var.get().strip() != str(self.selected["page"])
+                or self.element_tree.selection() != (self.selected["id"],)):
+            self.status_var.set("页码或选中项已变更，请跳转到目标页并选中元素。")
             return
         element_id = self.selected["id"]
+        expected = element_fingerprint(self.record_map[element_id])
+        expected_view = element_fingerprint(self.selected)
         patch = {"type": self.type_var.get().strip(), "text": self.editor.get("1.0", "end-1c"), "caption": self.caption_var.get()}
-        self._background(lambda: self.service.save(self.manifest_path, element_id, patch), "正在保存独立修正并更新索引……")
+        self._background(partial(self.service.save, self.manifest_path, element_id, patch,
+                         expected_fingerprint=expected, expected_view=expected_view), "正在保存独立修正并更新索引……")
 
     def _save_page(self):
         try:
@@ -348,10 +371,10 @@ class ReviewWindow(tk.Toplevel):
         except ValueError:
             return
         label = self.printed_var.get()
-        self._background(lambda: self.service.save(self.manifest_path, None, {"label": label}, printed_page=page), "正在保存印刷页码……")
+        self._background(partial(self.service.save, self.manifest_path, None, {"label": label}, printed_page=page), "正在保存印刷页码……")
 
     def _undo(self):
-        self._background(lambda: self.service.undo(self.manifest_path), "正在撤销最近修正……")
+        self._background(partial(self.service.undo, self.manifest_path), "正在撤销最近修正……")
 
     def _rerun(self, page_text, element_id=None):
         if not messagebox.askyesno("本地局部重识别", "仅识别所选页/元素裁切，可能需要数分钟；原结果不覆盖。是否开始？", parent=self):
@@ -359,8 +382,9 @@ class ReviewWindow(tk.Toplevel):
         if self.worker and self.worker.is_alive():
             messagebox.showinfo("请稍候", "当前复核任务尚未结束。", parent=self)
             return
-        self.recognizer = PartialRecognizer(lambda text: self.events.put(("status", text)))
-        self._background(lambda: self.recognizer.run(self.manifest_path, page_text, element_id), "正在启动本地局部识别……", kind="candidate")
+        events = self.events
+        self.recognizer = PartialRecognizer(lambda text: events.put(("status", text)))
+        self._background(partial(self.recognizer.run, self.manifest_path, page_text, element_id), "正在启动本地局部识别……", kind="candidate")
 
     def _rerun_region(self):
         if self.selected:
