@@ -121,13 +121,22 @@ class WorkbenchUITest(unittest.TestCase):
     def tearDown(self):
         self.app.destroy()
 
+    def test_reader_opens_only_the_static_template(self):
+        with mock.patch("main.os.startfile") as launch:
+            self.app.reader_button.invoke()
+            launch.assert_called_once_with(str(Path(__file__).resolve().parents[1] / "Reader.html"))
+        self.app._set_running()
+        self.assertTrue(self.app.reader_button.instate(["disabled"]))
+        self.app._finish_controls()
+        self.assertFalse(self.app.reader_button.instate(["disabled"]))
+
     def test_actions_fit_default_and_minimum_window(self):
         app = self.app
         for size in ('1180x820', '1000x750'):
             app.geometry(size)
             app.update()
             groups = [(app.import_tab, [app.start_button, app.choose_button, app.settings_button]),
-                      (app.browse_tab, [app.search_button, app.review_button, app.visualize_button, app.open_button]),
+                      (app.browse_tab, [app.search_button, app.reader_button, app.review_button, app.visualize_button, app.open_button]),
                       (app.merge_tab, [app.collection_button])]
             for tab, buttons in groups:
                 app.workspace_tabs.select(tab)

@@ -269,3 +269,8 @@ Thumbs.db
 Desktop.ini
 /.vscode/
 /.idea/
+/reading/
+/wheelhouse/
+*.reading.html
+*.whl
+*.reading.txt

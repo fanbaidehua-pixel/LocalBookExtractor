@@ -35,3 +35,9 @@ The following are the principal direct dependencies. They are installed separate
 Weights are obtained separately. Check each model card, source, version and usage terms. If preparing an installer or portable distribution, inventory the actual binaries, native libraries, models, fonts and transitive dependencies. Include required notices, corresponding source and build instructions as applicable. The source-only notices here do not certify a future binary distribution.
 
 To check a local installation, run `python -m pip inspect` with each environment's own interpreter. Inspect the corresponding `*.dist-info` files and upstream notices locally. Reports can contain local paths, so do not publish them unreviewed.
+
+## 单文件阅读器及离线依赖 · Reader and wheelhouse
+
+`Reader.html` 内含阅读器的源代码与许可全文，样例由本项目编写。输出网页保留程序的许可。引用的文字、书籍及课件本身不因此获得新的授权。网页不依赖托管字体、外部脚本或 CDN。两张阅读器界面截图只包含合成样例。将本地生成的依赖包作为自己的安装缓存使用，向他人分发前另行检查所有依赖及其对应源码义务。
+
+`Reader.html` includes its source and license text, which remain in exported HTML. The reader does not change the terms of any quoted material. Its screenshots show synthetic examples. No hosted fonts, scripts or CDNs are required. The wheelhouse is a private installation cache. A third party distributing wheels should independently review all upstream notices and corresponding source obligations.

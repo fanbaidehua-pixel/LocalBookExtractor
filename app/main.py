@@ -247,11 +247,15 @@ class BookExtractorApp(tk.Tk):
         browse = ttk.Frame(self.browse_tab, style="Card.TFrame", padding=16)
         browse.pack(fill="both", expand=True)
         ttk.Label(browse, text="查看、检索与核对", style="Section.TLabel").pack(anchor="w")
-        label = ttk.Label(browse, text="先在左侧选择资料。全文检索可跨教材与课件，地图和章节复核目前用于 PDF。", style="Muted.Card.TLabel", wraplength=620)
+        label = ttk.Label(browse, text="全文检索可跨教材和课件。离线阅读器可打开 TXT 或资料包中的 elements.jsonl，逐段摘选分享。", style="Muted.Card.TLabel", wraplength=620)
         label.pack(anchor="w", pady=(8, 14))
         self._responsive_labels.append(label)
-        self.search_button = MotionButton(browse, text="全文与高级搜索", style="Accent.TButton", command=self._search_materials)
-        self.search_button.pack(anchor="w")
+        reading = ttk.Frame(browse, style="Card.TFrame")
+        reading.pack(anchor="w")
+        self.search_button = MotionButton(reading, text="全文与高级搜索", style="Accent.TButton", command=self._search_materials)
+        self.search_button.pack(side="left")
+        self.reader_button = MotionButton(reading, text="打开离线阅读器", command=self._open_reader)
+        self.reader_button.pack(side="left", padx=(8, 0))
         inspect = ttk.Frame(browse, style="Card.TFrame")
         inspect.pack(fill="x", pady=12)
         self.review_button = MotionButton(inspect, text="文字复核 / 章节", command=self._review_book)
@@ -390,6 +394,13 @@ class BookExtractorApp(tk.Tk):
             self.pdf_var.set(value)
             kind = "PPT课件" if Path(value).suffix.lower() in PRESENTATION_EXTENSIONS else "PDF教材"
             self.status_var.set(f"已识别为{kind}，点击开始即可；处理完成会自动生成资料包。")
+
+    def _open_reader(self):
+        # Open only the built-in local template. The user picks what to load.
+        try:
+            os.startfile(str(PROJECT_ROOT / "Reader.html"))
+        except OSError:
+            messagebox.showerror("阅读器未打开", "请用浏览器打开项目目录中的 Reader.html，再选择 TXT 或 elements.jsonl。")
 
     def _search_materials(self):
         self._refresh_library()
@@ -671,7 +682,7 @@ class BookExtractorApp(tk.Tk):
         self.elapsed_var.set("已用时 00:00")
         self.status_var.set("正在准备任务……")
         for widget in [self.input_entry, self.output_entry, self.choose_button,
-                       self.output_button, self.refresh_button, self.settings_button, self.search_button, *self.option_buttons, *self.merge_options]:
+                       self.output_button, self.refresh_button, self.settings_button, self.search_button, self.reader_button, *self.option_buttons, *self.merge_options]:
             widget.configure(state="disabled")
         self.library_box.configure(state="disabled")
         self.start_button.configure(state="disabled")
@@ -898,7 +909,7 @@ class BookExtractorApp(tk.Tk):
         self._update_elapsed_value()
         self._running = False
         for widget in [self.input_entry, self.output_entry, self.choose_button,
-                       self.output_button, self.refresh_button, self.settings_button, self.search_button, *self.option_buttons, *self.merge_options]:
+                       self.output_button, self.refresh_button, self.settings_button, self.search_button, self.reader_button, *self.option_buttons, *self.merge_options]:
             widget.configure(state="normal")
         self.library_box.configure(state="readonly")
         self._refresh_library()

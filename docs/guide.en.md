@@ -2,6 +2,8 @@
 
 [English README](../README.en.md) · [简体中文](guide.zh-CN.md)
 
+Full slide rendering requires a desktop Office application. For text and table cells only, see [PPTX without Office](offline.md#english).
+
 ## Trace a search result
 
 Run `.\Start.cmd --demo` in the project folder. Reopen the app or click **刷新资料库** (Refresh). In **查看与检索** (Browse), search for `droplets`. Open the match and check the sentence on page 2. Each demo run creates a new job. Use the source filter if you have run it more than once.

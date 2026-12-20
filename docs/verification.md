@@ -1,8 +1,16 @@
-# 0.16.0 验证记录 · Verification
+# 0.17.0 验证记录 · Verification
 
 [中文说明](../README.md) · [English README](../README.en.md)
 
 2026-12-20 · Windows 11 x64 · CPython 3.12.10
+
+- 桌面回归共 115 项通过，覆盖轻量模式、原件保护、离线安装校验、幻灯片顺序、隐藏页和提取内容转义。The desktop suite passed 115 tests, including text extraction, preservation, wheelhouse integrity, hidden slides and safe text embedding.
+- 用 Python 标准库直接读取合成的双页 PPTX，未调用 Office。另用带文字层的 PDF 和 PPTX 建立联合阅读页，包含 12 段，未嵌入测试讲者备注。The standard-library reader extracted four passages from a two-slide synthetic presentation. A mixed PDF and PPTX run produced 12 passages and omitted the test speaker note.
+- Edge 离线浏览器测试覆盖 1240 × 900、390 × 844 和 320 × 720 窗口。核对中英文、搜索、跨页勾选、TXT 和 HTML 摘选、重新打开、错误输入和隐私字段。测试中未观察到 HTTP 或 HTTPS 请求。窗口模拟不能替代真机测试。Edge checks used three viewport sizes, both languages, pagination, selection, search, both export formats, reopening and invalid input. No HTTP or HTTPS request was observed. Physical phones were not tested.
+- 在联网环境准备 14 个基础依赖 wheel，再在新的虚拟环境中禁用软件源和 pip 缓存、指向不可用代理安装通过。未切断操作系统网络。Prepared 14 core wheels and installed in a fresh environment with index access and pip cache disabled and an unreachable proxy. The machine stayed online.
+- 仅验证本机环境。其他 Python 版本、macOS、Linux、不同 Office 实现及不同模型站点未逐一实测。Only the Windows configuration above was exercised. Other platforms, Python versions, Office implementations and model hosts are unverified.
+
+## 上一版基线 · 0.16.0 baseline
 
 | 检查 / Check | 结果 / Result |
 | --- | --- |

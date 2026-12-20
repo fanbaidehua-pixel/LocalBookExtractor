@@ -1,0 +1,11 @@
+# Transitive packages tested on Windows x64 with CPython 3.12.
+# Install through ../requirements.txt. See docs/offline.md for a local wheelhouse.
+cffi==2.1.1
+colorclass==2.2.2
+cryptography==51.0.1
+easygui==0.98.3
+msoffcrypto-tool==6.1.2
+pcodedmp==1.2.6
+pycparser==3.12
+pyparsing==3.3.4
+win_unicode_console==0.5

@@ -287,7 +287,10 @@ def extract_ooxml(path, root, previews, processor):
                                     'page':number,'slide':number,'type':'speaker_note','text':text,'bbox':None,
                                     'source_xml_part':rel['target'],'source_block':{'ooxml':ET.tostring(node,encoding='unicode')}})
                 if tree.find('p:timing',NS) is not None: warnings.append(f'第{number}页含动画，未展开动画帧')
-                if tree.get('show')=='0': warnings.append(f'第{number}页是隐藏幻灯片，已保留')
+                if tree.get('show', '1').lower() in {'0', 'off', 'false'}:
+                    for record in page_records:
+                        record['slide_hidden'] = True
+                    warnings.append(f'第{number}页是隐藏幻灯片，已保留并标记')
                 if any(r.get('external_references') for r in page_records): warnings.append(f'第{number}页含外部引用，未下载外部内容')
                 md=[f'# 第 {number} 张幻灯片',f'![整页预览](../source/pages/slide_{number:04d}.png)']
                 for rec in page_records:

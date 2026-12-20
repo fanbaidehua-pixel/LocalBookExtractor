@@ -6,12 +6,30 @@ LocalBookExtractor is a Windows desktop app for indexing PDF textbooks and Power
 
 For example, search your notes and slides for `droplets`. The app shows direct matches separately from figures that happen to be nearby. Open the page preview to see whether the figure actually describes the passage.
 
-## Try the two-page example
+[Download v0.17.0](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/tags/v0.17.0.zip) · [Offline setup and light mode](docs/offline.md#english) · [Maintaining a fork](CONTRIBUTING.md)
+
+**This is a one-time community release.** The software is free to use, with no registration, subscription or paid API. The original author does not plan ongoing maintenance. You are welcome to modify, share and maintain a fork under AGPL-3.0-only. Keep private material and unredacted logs out of public discussions.
+
+## Pick the smallest tool you need
+
+| Goal | Open | Requires |
+| --- | --- | --- |
+| Try the reader or search TXT and JSONL | Extract the ZIP and open [Reader.html](Reader.html) | A modern browser, no Python |
+| Extract text and tables from PPTX | Drop a file onto [Read.cmd](Read.cmd) or double-click to choose files | Python 3.10+, no Office, third-party packages or models |
+| Preserve full page images, annotations, chapters and source records | [Install.cmd](Install.cmd), then [Start.cmd](Start.cmd) | Windows and Python 3.12, plus optional OCR |
+
+**Sharing only a few passages?** Search and check them in the reader. Click **Selected only** to review the selection, then **Save reading page**. The downloaded `selected.reading.html` opens offline and works without the original documents. Plain TXT export is also available.
+
+![A search for dew point with one of two passages selected](docs/reader-en.png)
+
+The file created by `Read.cmd` under `reading/` contains the full extracted text. Share only your reviewed selection, with permission. Check the text for sensitive information before sending it.
+
+## Windows desktop app · Try the two-page example
 
 Use Windows 10 or 11 x64 and [CPython 3.12 x64](https://www.python.org/downloads/windows/) with Tcl/Tk, pip and the Python Launcher. **The desktop interface is in Simplified Chinese.** Choose a short, writable path with ASCII characters, such as `D:\LBE`. No administrator privileges, cloud API key or GPU are required for the basic workflow.
 
 1. [Download the source ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/heads/main.zip) and extract it, or clone the repository.
-2. Double-click **Install.cmd**. This downloads the core Python packages into `runtime/appenv` inside the project.
+2. Double-click **Install.cmd**. This usually requires a network connection. [Offline installation](docs/offline.md#english) is also available. Packages go into `runtime/appenv` inside the project.
 3. Double-click **Start.cmd**. Select **进入软件** (Open app) after the core check passes. You can skip OCR and PowerPoint for PDFs with selectable text.
 4. Choose **选择 PDF / PPT** (Choose file), then **开始解析资料** (Start). Open **查看与检索 → 全文与高级搜索** (Browse → Search) when processing finishes.
 
@@ -86,7 +104,7 @@ Run these after the core install in an interactive Windows desktop session.
 .\runtime\appenv\Scripts\python.exe -I -X utf8 app\portable_runtime.py appenv --tests discover -s tests -v
 ```
 
-Synthetic bug reports, tests and translations are welcome. See [Contributing](CONTRIBUTING.md) and the [verification notes](docs/verification.md) for what was tested with real engines and what was simulated.
+Use synthetic fixtures in your fork. See [Maintaining a fork](CONTRIBUTING.md) and the [verification notes](docs/verification.md) for real and simulated test coverage.
 
 ## License
 

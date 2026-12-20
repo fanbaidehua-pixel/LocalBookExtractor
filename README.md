@@ -6,12 +6,30 @@
 
 例如，你在英文课件和教材里搜索 `droplets`。程序会区分正文命中和同页插图候选。点开原页，就能判断找到的图是否真的在说明这段文字。
 
-## 先用两页样例试一遍
+[下载 v0.17.0 源码包](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/tags/v0.17.0.zip) · [离线安装和轻量模式](docs/offline.md) · [接手维护](CONTRIBUTING.md)
+
+**这是一次性公开的社区版本。** 软件免费，无需注册、订阅或购买 API。原作者不计划后续维护，欢迎按 AGPL-3.0-only 自行修改、分享或建立自己的维护分支。请勿在公开讨论中贴出私人文档或诊断日志。
+
+## 先选最省事的入口
+
+| 想做什么 | 打开什么 | 需要安装什么 |
+| --- | --- | --- |
+| 立即试读，搜索和摘选 TXT 或 JSONL | 解压后双击 [Reader.html](Reader.html) | 现代浏览器即可，不需要 Python |
+| 提取 PPTX 文字和表格 | 把课件拖到 [Read.cmd](Read.cmd) 上，或双击选文件 | Python 3.10+，不需要 Office、pip 包或模型 |
+| 制作带原页、标注、章节和索引的资料包 | 先运行 [Install.cmd](Install.cmd)，再运行 [Start.cmd](Start.cmd) | Windows 和 Python 3.12，模型按需安装 |
+
+**只想给同学分享几段笔记？** 在阅读器里搜索并勾选段落，点“只看已选”逐段核对，再点“保存阅读页”。把下载的 `selected.reading.html` 发给对方即可，对方能离线阅读和搜索。也可以导出 TXT。
+
+![阅读器搜索“露点”，从两段结果里只勾选一段](docs/reader-zh.png)
+
+**请区分全文与摘选。** `Read.cmd` 在 `reading/` 生成的是完整文字副本。分享前请检查自己勾选的文字是否包含私人信息、是否有权转发。分享摘选不需要发送原书、整个资料包或任何软件环境。
+
+## Windows 完整版 · 先用两页样例试一遍
 
 使用 Windows 10 或 11 x64 和 [Python 3.12 x64](https://www.python.org/downloads/windows/)，安装 Python 时保留 Tcl/Tk、pip 和 Python Launcher。当前界面为简体中文。建议解压到短、可写的英文路径，如 `D:\LBE`。不需要管理员权限、云端 API 密钥或显卡。
 
 1. 在 [Code → Download ZIP](https://github.com/fanbaidehua-pixel/LocalBookExtractor/archive/refs/heads/main.zip) 下载源码并完整解压，或用 Git 克隆。
-2. 双击 **Install.cmd** 安装基础依赖。首次安装需要联网，虚拟环境在项目内的 `runtime/appenv`。
+2. 双击 **Install.cmd** 安装基础依赖。通常需要联网，也可使用[本地离线依赖包](docs/offline.md)。虚拟环境在项目内的 `runtime/appenv`。
 3. 双击 **Start.cmd**。基础检测通过后点 **进入软件**。如果只处理有文字层的 PDF，可跳过 OCR 和 PowerPoint。
 4. 选择 **选择 PDF / PPT → 开始解析资料**。结束后，在 **查看与检索 → 全文与高级搜索** 中输入关键词。
 
@@ -86,7 +104,7 @@ py -3.12 -I -X utf8 install.py --mineru --paddle
 .\runtime\appenv\Scripts\python.exe -I -X utf8 app\portable_runtime.py appenv --tests discover -s tests -v
 ```
 
-欢迎用合成样例报告问题、补充测试或改进翻译。请先看[贡献说明](CONTRIBUTING.md)。[验证记录](docs/verification.md)区分了真实运行、模拟测试和未验证的场景。
+可在自己的分支中用合成样例复现问题、补充测试或改进翻译。请先看[接手说明](CONTRIBUTING.md)。[验证记录](docs/verification.md)区分了真实运行、模拟测试和未验证的场景。
 
 ## 许可
 
